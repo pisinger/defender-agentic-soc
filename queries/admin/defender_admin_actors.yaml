@@ -1,0 +1,49 @@
+id: defender_admin_actors
+title: Who performs Defender admin activity
+description: Every Defender admin actor with actor kind, event and operation counts, IP and country spread. Look for unknown
+  actors, new applications and admins with many IPs. Adapted from pisinger/hunting defender-admin-audit-hunting.md (query
+  2).
+scenarios:
+- admin-audit
+entity_types: []
+tables:
+- CloudAppEvents
+- IdentityInfo
+default_hours: 720
+max_hours: 720
+params: {}
+kql: |-
+  let identities = IdentityInfo
+      | where Timestamp between (({end} - 30d) .. {end})
+      | summarize arg_max(Timestamp, AccountUpn, AccountDisplayName) by AccountObjectId
+      | project IdentityObjectId = AccountObjectId, IdentityUpn = AccountUpn, IdentityName = AccountDisplayName;
+  let admin = CloudAppEvents
+      | where Timestamp between ({start} .. {end})
+      | extend R = parse_json(RawEventData)
+      | extend Workload = tostring(R.Workload)
+      | where (Workload in ("Microsoft365Defender", "MicrosoftDefenderForEndpoint", "MicrosoftDefenderExperts", "URBAC",
+          "MicrosoftDefenderForIdentity", "MicrosoftSecurityForAI", "AzureActiveDirectory") or Application == "Microsoft Exchange Online")
+      | where ActionType !contains "Incident" and tostring(R.Operation) !contains "Incident"
+      | where ActionType matches regex @"(?i)(CustomDetection|SuppressionRule|Indicator|SetAdvancedFeatures|ChangeDataRetention|DownloadOffboardingPkg|Offboard|Role|Assignment|IsolateDevice|ReleaseFromIsolation|RunLiveResponse|LiveResponse|CollectInvestigationPackage|RunAntiVirusScan|RestrictAppExecution|RemoveAppRestrictions|StopAndQuarantineFile|DownloadFile|LogsCollection|RemediationAction|Sensor|SecurityForAI|PromptEvidence|member to role|member from role|eligible member|Set-AdminAuditLogConfig|AntiPhish|SafeLinks|SafeAttachment|MalwareFilter|TenantAllowBlockList|TransportRule)"
+      | extend RawUser = tostring(R.UserId)
+      | extend ActorObjectId = coalesce(AccountObjectId, extract(@"/([0-9a-f]{{8}}-[0-9a-f-]{{27}})$", 1, RawUser),
+          extract(@"^([0-9a-f]{{8}}-[0-9a-f-]{{27}})$", 1, tostring(R.UserKey)))
+      | join kind=leftouter identities on $left.ActorObjectId == $right.IdentityObjectId
+      | extend ActorName = coalesce(AccountDisplayName, IdentityName, tostring(R.AppAccessContext.ClientAppName), RawUser, "(unknown)")
+      | extend ActorUpn = tolower(coalesce(iff(RawUser contains "@", RawUser, ""), IdentityUpn, iff(AccountId contains "@", AccountId, "")))
+      | extend Actor = coalesce(ActorUpn, ActorName)
+      | extend ActorKind = case(
+          ActorName startswith "API-App:" or ActorName startswith "Microsoft 365 Defender-" or ActorName =~ "system", "application",
+          toint(R.UserType) in (2, 7), "admin",
+          toint(R.UserType) in (5, 6), "application",
+          toint(R.UserType) == 4, "system",
+          toint(R.UserType) == 0, "user",
+          "other")
+      | extend Details = bag_remove_keys(R, dynamic(["CreationTime", "Id", "OrganizationId", "UserKey", "UserType", "Workload",
+          "RecordType", "ClientIP", "UserId", "Operation", "ActorContextId", "AppAccessContext"]))
+      | project Timestamp, ReportId, Workload, Operation = ActionType, Actor, ActorUpn, ActorName, ActorKind,
+          ActorObjectId, IPAddress, CountryCode, Details;
+  admin
+  | summarize Events = count(), Operations = dcount(Operation), TopOperations = make_set(Operation, 6), IPs = dcount(IPAddress),
+      Countries = make_set(CountryCode, 4), First = min(Timestamp), Last = max(Timestamp) by Actor, ActorKind
+  | order by Events desc

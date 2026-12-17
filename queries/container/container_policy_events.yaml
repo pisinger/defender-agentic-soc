@@ -1,0 +1,39 @@
+id: container_policy_events
+title: Admission policy events in a cluster
+description: 'Up to 200 CloudPolicyEnforcementEvents rows, denials first: namespace, resource kind and name, action (Deny/Audit/Allow),
+  reason, data source, region. (MQ4, replaces Q14, Q14b)'
+scenarios:
+- container
+entity_types:
+- cloud
+tables:
+- CloudPolicyEnforcementEvents
+default_hours: 168
+max_hours: 720
+params:
+  clusters:
+    type: text[]
+    required: false
+  namespaces:
+    type: text[]
+    required: false
+kql: |-
+  CloudPolicyEnforcementEvents
+  | where Timestamp between ({start} .. {end})
+  | extend ClusterName = case(
+      isnotempty(AzureResourceId), extract(@"(?i)/(?:managedClusters|connectedClusters)/([^/]+)", 1, AzureResourceId),
+      isnotempty(AwsResourceName), extract(@"[^/]+$", 0, AwsResourceName),
+      isnotempty(GcpFullResourceName), extract(@"[^/]+$", 0, GcpFullResourceName),
+      "unknown"),
+      Platform = case(
+      AzureResourceId has "/managedClusters/", "AKS",
+      AzureResourceId has "/connectedClusters/", "Arc",
+      isnotempty(AwsResourceName), "EKS",
+      isnotempty(GcpFullResourceName), "GKE",
+      "Unknown")
+  | where array_length({clusters}) == 0 or ClusterName in~ ({clusters})
+  | where array_length({namespaces}) == 0 or KubernetesNamespace in~ ({namespaces})
+  | extend IsDeny = (ActionType == "Deny")
+  | project Timestamp, ClusterName, KubernetesNamespace, ResourceKind, ResourceName, ActionType, Reason, DataSource, Region, IsDeny
+  | order by IsDeny desc, Timestamp desc
+  | take 200

@@ -1,0 +1,57 @@
+id: container_alert_details
+title: Container alerts with their Kubernetes evidence
+description: 'Per alert: title, severity, category, MITRE techniques, detection source, the clusters (KubernetesCluster evidence),
+  entity types, evidence roles and up to 8 truncated evidence records (pod, namespace, container, image, cloud resource).
+  With alert_ids: exactly those alerts and all their evidence; without: Defender for Cloud container alerts, optionally of
+  the given clusters. (MQ5 / Q15)'
+scenarios:
+- container
+- incident
+entity_types:
+- cloud
+- alert
+tables:
+- AlertInfo
+- AlertEvidence
+default_hours: 720
+max_hours: 720
+params:
+  alert_ids:
+    type: alert_id[]
+    required: false
+  clusters:
+    type: text[]
+    required: false
+kql: |-
+  let alertIds = {alert_ids};
+  let clusterNames = {clusters};
+  let clusterOf = AlertEvidence
+  | where Timestamp between ({start} .. {end})
+  | where EntityType == "KubernetesCluster"
+  | extend ClusterName = tostring(parse_json(AdditionalFields).Name)
+  | where isnotempty(ClusterName)
+  | distinct AlertId, ClusterName;
+  let inScope = clusterOf
+  | where array_length(clusterNames) == 0 or ClusterName in~ (clusterNames)
+  | distinct AlertId;
+  let alerts = AlertInfo
+  | where Timestamp between ({start} .. {end})
+  | where (array_length(alertIds) > 0 and AlertId in (alertIds))
+      or (array_length(alertIds) == 0 and ServiceSource == "Microsoft Defender for Cloud"
+          and (Title has_any ("container", "Kubernetes", "K8S", "pod", "cluster", "binary drift", "crypto", "web shell",
+              "reverse shell", "privilege", "sensitive mount", "exposed dashboard")
+              or AttackTechniques has_any ("T1610", "T1611", "T1613", "T1612")))
+  | where array_length(clusterNames) == 0 or AlertId in (inScope)
+  | summarize arg_min(Timestamp, Title, Severity, Category, AttackTechniques, DetectionSource) by AlertId;
+  AlertEvidence
+  | where Timestamp between ({start} .. {end})
+  | where AlertId in ((alerts | project AlertId))
+  | where array_length(alertIds) > 0 or EntityType in ("Kubernetes cluster", "Kubernetes namespace", "Kubernetes pod", "Container",
+      "Container image", "KubernetesCluster", "KubernetesNamespace", "KubernetesPod", "CloudResource")
+  | summarize EntityTypes = make_set(EntityType, 15), Roles = make_set(EvidenceRole, 5),
+      Evidence = make_set(substring(tostring(AdditionalFields), 0, 600), 8) by AlertId
+  | join kind=inner alerts on AlertId
+  | join kind=leftouter (clusterOf | summarize Clusters = make_set(ClusterName, 5) by AlertId) on AlertId
+  | project Timestamp, AlertId, Title, Severity, Category, AttackTechniques, DetectionSource, Clusters, EntityTypes, Roles, Evidence
+  | order by Timestamp desc
+  | take 200

@@ -1,0 +1,27 @@
+id: inventory_software
+title: Installed software and versions (TVM)
+description: 'Software inventory from Defender Vulnerability Management on devices active in the window: vendor, product and
+  version with the number of devices and the OS platforms they run on (top 400 by devices).'
+scenarios:
+- inventory
+- hunting
+entity_types:
+- device
+tables:
+- DeviceTvmSoftwareInventory
+- DeviceInfo
+default_hours: 168
+max_hours: 720
+footprint: software
+params: {}
+kql: |-
+  let active = DeviceInfo
+      | where Timestamp between ({start} .. {end})
+      | distinct DeviceId;
+  DeviceTvmSoftwareInventory
+  | where DeviceId in (active)
+  | where isnotempty(SoftwareName)
+  | summarize Devices = dcount(DeviceId), Platforms = make_set(OSPlatform, 5) by Vendor = SoftwareVendor, Name = SoftwareName, Version = SoftwareVersion
+  | extend Category = "software", Detail = strcat_array(Platforms, ",")
+  | project Category, Name = strcat(Vendor, " ", Name), Version, Devices, Detail
+  | top 400 by Devices desc

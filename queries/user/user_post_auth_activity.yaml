@@ -1,0 +1,28 @@
+id: user_post_auth_activity
+title: Post-authentication activity of users
+description: 'Cloud-app actions of the accounts (by Entra object ID): inbox and forwarding rules, OAuth consent and app permissions,
+  MFA or authentication-method changes, mail access bursts, downloads and admin operations, aggregated per account and action
+  type.'
+scenarios:
+- user
+- incident
+entity_types:
+- user
+tables:
+- CloudAppEvents
+default_hours: 168
+max_hours: 720
+params:
+  account_object_ids:
+    type: guid[]
+    required: true
+kql: |-
+  CloudAppEvents
+  | where Timestamp between ({start} .. {end})
+  | where AccountObjectId in ({account_object_ids})
+  | where ActionType has_any ("InboxRule", "Set-Mailbox", "UpdateInboxRules", "Consent to application", "Add app role assignment",
+      "Add delegated permission grant", "authentication method", "StrongAuthentication", "MailItemsAccessed", "FileDownloaded",
+      "Add member to role", "Add service principal", "Update user", "Reset user password")
+  | summarize Events = count(), First = min(Timestamp), Last = max(Timestamp), Apps = make_set(Application, 5),
+      Ips = make_set(IPAddress, 5), Countries = make_set(CountryCode, 5) by AccountObjectId, AccountDisplayName, ActionType
+  | top 50 by Events

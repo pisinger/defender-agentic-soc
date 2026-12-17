@@ -1,0 +1,171 @@
+{
+  "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "$connections": {
+      "type": "Object",
+      "defaultValue": {}
+    }
+  },
+  "triggers": {
+    "Microsoft_Sentinel_incident": {
+      "type": "ApiConnectionWebhook",
+      "description": "Run manually by an analyst as a playbook on an incident (Defender or Azure portal). No automation rule is created.",
+      "inputs": {
+        "host": {
+          "connection": {
+            "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+          }
+        },
+        "body": {
+          "callback_url": "@{listCallbackUrl()}"
+        },
+        "path": "/incident-creation"
+      }
+    }
+  },
+  "actions": {
+    "Incident_id": {
+      "type": "Compose",
+      "runAfter": {},
+      "description": "Defender XDR incident ID when the incident comes from Defender XDR (providerName 'Microsoft XDR' in the Defender portal, 'Microsoft 365 Defender' in the Azure portal integration) and providerIncidentId is numeric; otherwise sentinel:<incidentNumber>, which the MCP tools translate.",
+      "inputs": "@{if(and(contains(createArray('Microsoft XDR', 'Microsoft 365 Defender'), coalesce(triggerBody()?['object']?['properties']?['providerName'], '')), isInt(coalesce(triggerBody()?['object']?['properties']?['providerIncidentId'], 'none'))), string(triggerBody()?['object']?['properties']?['providerIncidentId']), concat('sentinel:', string(coalesce(triggerBody()?['object']?['properties']?['incidentNumber'], ''))))}"
+    },
+    "Validate_incident_id": {
+      "type": "If",
+      "runAfter": {
+        "Incident_id": [
+          "Succeeded"
+        ]
+      },
+      "expression": {
+        "and": [
+          {
+            "equals": [
+              "@or(and(isInt(outputs('Incident_id')), not(startsWith(outputs('Incident_id'), '-')), not(startsWith(outputs('Incident_id'), '+')), equals(outputs('Incident_id'), trim(outputs('Incident_id'))), lessOrEquals(length(outputs('Incident_id')), 12)), and(startsWith(outputs('Incident_id'), 'sentinel:'), equals(length(replace(outputs('Incident_id'), 'sentinel:', '')), sub(length(outputs('Incident_id')), 9)), isInt(replace(outputs('Incident_id'), 'sentinel:', '')), not(startsWith(replace(outputs('Incident_id'), 'sentinel:', ''), '-')), not(startsWith(replace(outputs('Incident_id'), 'sentinel:', ''), '+')), equals(replace(outputs('Incident_id'), 'sentinel:', ''), trim(replace(outputs('Incident_id'), 'sentinel:', ''))), equals(outputs('Incident_id'), trim(outputs('Incident_id'))), lessOrEquals(length(replace(outputs('Incident_id'), 'sentinel:', '')), 12)))",
+              true
+            ]
+          }
+        ]
+      },
+      "actions": {},
+      "else": {
+        "actions": {
+          "Terminate_invalid_id": {
+            "type": "Terminate",
+            "runAfter": {},
+            "inputs": {
+              "runStatus": "Failed",
+              "runError": {
+                "code": "InvalidIncidentId",
+                "message": "The Sentinel incident has neither a Defender XDR incident ID nor an incident number."
+              }
+            }
+          }
+        }
+      }
+    },
+    "Run_investigation": {
+      "type": "Workflow",
+      "runAfter": {
+        "Validate_incident_id": [
+          "Succeeded"
+        ]
+      },
+      "description": "Nested call of the run workflow (start agent, poll, retry once, extract and parse the proposal). No retry: a retry would start a second investigation.",
+      "inputs": {
+        "host": {
+          "triggerName": "manual",
+          "workflow": {
+            "id": "__RUN_WORKFLOW_ID__"
+          }
+        },
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "incidentId": "@outputs('Incident_id')"
+        },
+        "retryPolicy": {
+          "type": "none"
+        }
+      }
+    },
+    "Check_run": {
+      "type": "If",
+      "runAfter": {
+        "Run_investigation": [
+          "Succeeded",
+          "Failed",
+          "TimedOut"
+        ]
+      },
+      "expression": {
+        "and": [
+          {
+            "equals": [
+              "@body('Run_investigation')?['ok']",
+              true
+            ]
+          }
+        ]
+      },
+      "actions": {},
+      "else": {
+        "actions": {
+          "Terminate_run_failed": {
+            "type": "Terminate",
+            "runAfter": {},
+            "inputs": {
+              "runStatus": "Failed",
+              "runError": {
+                "code": "@{coalesce(body('Run_investigation')?['error']?['code'], 'RunWorkflowFailed')}",
+                "message": "@{coalesce(body('Run_investigation')?['error']?['message'], 'The run workflow failed without a result; see its run history.')} (run workflow run @{coalesce(body('Run_investigation')?['workflowRun'], 'unknown')})"
+              }
+            }
+          }
+        }
+      }
+    },
+    "Apply_proposal": {
+      "type": "Workflow",
+      "runAfter": {
+        "Check_run": [
+          "Succeeded"
+        ]
+      },
+      "description": "Nested call of the apply workflow (HITL gate and Graph write-back). The incident ID is this trigger's, so the gate compares the proposal with what the caller asked for. No retry: a retry could write a second comment.",
+      "inputs": {
+        "host": {
+          "triggerName": "manual",
+          "workflow": {
+            "id": "__APPLY_WORKFLOW_ID__"
+          }
+        },
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "incidentId": "@outputs('Incident_id')",
+          "run": "@body('Run_investigation')"
+        },
+        "retryPolicy": {
+          "type": "none"
+        }
+      }
+    },
+    "Result": {
+      "type": "Compose",
+      "runAfter": {
+        "Apply_proposal": [
+          "Succeeded",
+          "Failed",
+          "TimedOut"
+        ]
+      },
+      "description": "Same shape as before the split: incidentId, gate, proposal, report, attempts, agent, memoryStatus, updates.",
+      "inputs": "@body('Apply_proposal')"
+    }
+  },
+  "outputs": {}
+}

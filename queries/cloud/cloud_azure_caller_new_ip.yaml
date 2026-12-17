@@ -1,0 +1,61 @@
+id: cloud_azure_caller_new_ip
+title: Azure control-plane changes from a caller IP not seen in the baseline
+description: 'Callers (users, managed identities, apps) that performed Azure write, delete or action operations (CloudAuditEvents)
+  from an IP address they did not use for any Azure operation in the preceding baseline_days (caller keyed by object ID). Per caller and new IP: operations,
+  sensitive operation count (role assignments, Key Vault, keys and credentials, NSG, policy, locks, diagnostics, Defender plans,
+  Run Command, extensions, federated credentials), sample operations, ISP and anonymous proxy flag. Users are listed first; apps
+  and managed identities often rotate Azure-internal IPs. Brand-new callers have no baseline and all their IPs count as new.
+  A lead for stolen tokens or credentials, not a verdict. Optional subscription_ids scope.'
+scenarios:
+- cloud
+- hunting
+entity_types:
+- cloud
+- user
+- ip
+tables:
+- CloudAuditEvents
+default_hours: 24
+max_hours: 72
+params:
+  subscription_ids:
+    type: guid[]
+    required: false
+  baseline_days:
+    type: int
+    required: false
+    default: 14
+    min: 1
+    max: 23
+kql: |-
+  let Sensitive = @"(?i)roleassignments|roledefinitions|microsoft\.keyvault|listkeys|listcredentials|regeneratekey|accesspolicies|networksecuritygroups|policyassignments|policyexemptions|/locks/|diagnosticsettings|microsoft\.security/pricings|runcommand|/extensions/|federatedidentitycredentials|begingetaccess";
+  let Known = CloudAuditEvents
+      | where Timestamp between (({start} - {baseline_days} * 1d) .. {start})
+      | where isnotempty(IPAddress) and isnotempty(Account)
+      | summarize by Account, IPAddress
+      | extend Known = true;
+  let Seen = Known | distinct Account | extend HasBaseline = true;
+  CloudAuditEvents
+  | where Timestamp between ({start} .. {end})
+  | where ActionType in ("CloudAuditEventCreate", "CloudAuditEventUpdate", "CloudAuditEventDelete", "CloudAuditEventOther")
+  | where isnotempty(IPAddress) and isnotempty(Account)
+  | extend SubscriptionId = tolower(tostring(RawEventData.subscriptionId))
+  | where array_length({subscription_ids}) == 0 or SubscriptionId in~ ({subscription_ids})
+  | join kind=leftouter Known on Account, IPAddress
+  | where isnull(Known)
+  | extend Op = tolower(OperationName), Claims = parse_json(tostring(RawEventData.claims))
+  | extend CallerUpn = tostring(Claims["http://schemas.xmlsoap.org/ws/2005/05/identity/claims/upn"]), CallerMi = extract(@"([^/]+)$", 1, tostring(Claims.xms_mirid)),
+      CallerAppId = tostring(Claims.appid)
+  | summarize Operations = count(), SensitiveOps = countif(Op matches regex Sensitive), Deletes = countif(ActionType == "CloudAuditEventDelete"),
+      SampleOps = make_set(Op, 8), SampleSensitiveOps = make_set_if(Op, Op matches regex Sensitive, 8), Subscriptions = make_set(SubscriptionId, 5),
+      CallerUpn = take_anyif(CallerUpn, isnotempty(CallerUpn)), CallerMi = take_anyif(CallerMi, isnotempty(CallerMi)), CallerAppId = take_anyif(CallerAppId, isnotempty(CallerAppId)),
+      ISP = take_any(ISP), AnonymousProxy = max(toint(IsAnonymousProxy)), First = min(Timestamp), Last = max(Timestamp)
+      by CallerObjectId = Account, IPAddress
+  | join kind=leftouter Seen on $left.CallerObjectId == $right.Account
+  | extend NewCaller = isnull(HasBaseline), Caller = coalesce(CallerUpn, CallerMi, CallerAppId, CallerObjectId),
+      CallerKind = case(isnotempty(CallerUpn), "user", isnotempty(CallerMi), "managed identity", "app")
+  | extend Rank = iff(CallerKind == "user", 2, 0) + iff(SensitiveOps > 0, 2, 0) + iff(AnonymousProxy == 1, 2, 0) + iff(NewCaller, 0, 1)
+  | sort by Rank desc, SensitiveOps desc, Operations desc
+  | take 300
+  | project Caller, CallerKind, CallerObjectId, IPAddress, ISP, AnonymousProxy, NewCaller, Operations, SensitiveOps, Deletes, SampleSensitiveOps, SampleOps,
+      Subscriptions, First, Last

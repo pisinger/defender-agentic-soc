@@ -1,0 +1,49 @@
+id: container_dns_by_cluster
+title: Unusual DNS activity per cluster (statistical)
+description: 'CloudDnsEvents requests per cluster without IoC lists: total queries, unique domains, pods with at most 2 unique
+  domains (possible beaconing), pods with long (>60 chars) or deep (>5 dots) names (possible tunnelling), long-name hits,
+  sample long/deep names and top domains. (QDNS + QDNS-STATS)'
+scenarios:
+- container
+entity_types:
+- cloud
+tables:
+- CloudDnsEvents
+default_hours: 168
+max_hours: 720
+params:
+  clusters:
+    type: text[]
+    required: false
+  namespaces:
+    type: text[]
+    required: false
+kql: |-
+  CloudDnsEvents
+  | where Timestamp between ({start} .. {end})
+  | where EventSubType == "R"
+  | extend ClusterName = case(
+      isnotempty(AzureResourceId), extract(@"(?i)/(?:managedClusters|connectedClusters)/([^/]+)", 1, AzureResourceId),
+      isnotempty(AwsResourceName), extract(@"[^/]+$", 0, AwsResourceName),
+      isnotempty(GcpFullResourceName), extract(@"[^/]+$", 0, GcpFullResourceName),
+      "unknown"),
+      Platform = case(
+      AzureResourceId has "/managedClusters/", "AKS",
+      AzureResourceId has "/connectedClusters/", "Arc",
+      isnotempty(AwsResourceName), "EKS",
+      isnotempty(GcpFullResourceName), "GKE",
+      "Unknown")
+  | where array_length({clusters}) == 0 or ClusterName in~ ({clusters})
+  | where array_length({namespaces}) == 0 or KubernetesNamespace in~ ({namespaces})
+  | extend DomainLen = strlen(DnsQuery), SubdomainCount = countof(DnsQuery, ".")
+  | summarize TotalQueries = count(), UniqueDomains = dcount(DnsQuery), MaxDomainLen = max(DomainLen),
+      LongDomainCount = countif(DomainLen > 60), HighSubdomainCount = countif(SubdomainCount > 5),
+      RareSamples = make_set_if(DnsQuery, DomainLen > 60 or SubdomainCount > 5, 5), TopDomains = make_set(DnsQuery, 10)
+      by ClusterName, Platform, KubernetesNamespace, KubernetesPodName
+  | extend RareDomainFlag = UniqueDomains <= 2, ExfilFlag = MaxDomainLen > 60 or HighSubdomainCount > 0
+  | summarize PodCount = count(), TotalQueries = sum(TotalQueries), UniqueDomains = sum(UniqueDomains),
+      RarePodCount = countif(RareDomainFlag), ExfilPodCount = countif(ExfilFlag), LongDomainHits = sum(LongDomainCount),
+      DeepSubdomainHits = sum(HighSubdomainCount), SampleRareDomains = make_set(RareSamples, 10),
+      ExfilPods = make_set_if(KubernetesPodName, ExfilFlag, 10), TopDomainsOverall = make_set(TopDomains, 10)
+      by ClusterName, Platform
+  | order by ExfilPodCount desc, RarePodCount desc

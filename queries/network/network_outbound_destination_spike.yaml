@@ -1,0 +1,63 @@
+id: network_outbound_destination_spike
+title: Devices with an outbound public destination spike against their own baseline
+description: 'Per device and day, distinct public destination IPs and successful outbound connections compared with the same
+  device in the preceding baseline_days; flags days at least three standard deviations above the device mean with many
+  destinations never seen from that device before (devices with under three baseline days are skipped). There are no byte
+  counts, so this measures spread, not volume: fits exfiltration, C2 fan-out or new software; judge with process context.'
+scenarios:
+- network
+- hunting
+- device
+entity_types:
+- device
+tables:
+- DeviceNetworkEvents
+default_hours: 24
+max_hours: 168
+params:
+  devices:
+    type: device[]
+    required: false
+  baseline_days:
+    type: int
+    required: false
+    default: 14
+    min: 3
+    max: 23
+  min_new_destinations:
+    type: int
+    required: false
+    default: 20
+    min: 1
+    max: 10000
+kql: |-
+  let nonpublic = dynamic(["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "169.254.0.0/16", "100.64.0.0/10", "224.0.0.0/3", "0.0.0.0/8"]);
+  let conns = (t0: datetime, t1: datetime) {{
+      DeviceNetworkEvents
+      | where Timestamp between (t0 .. t1)
+      | where ActionType in ("ConnectionSuccess", "ConnectionSuccessAggregatedReport")
+      | where array_length({devices}) == 0 or DeviceName in~ ({devices})
+      | where RemoteIPType == "Public" or (isempty(RemoteIPType) and isnotnull(parse_ipv4(RemoteIP)) and not(ipv4_is_in_any_range(RemoteIP, nonpublic)))
+      | extend Events = iff(ActionType endswith "AggregatedReport", coalesce(toint(parse_json(AdditionalFields).uniqueEventsAggregated), 1), 1)
+  }};
+  let base = materialize(conns({start} - {baseline_days} * 1d, {start}));
+  let known = base | summarize by DeviceId, RemoteIP;
+  let basestats = base
+      | summarize Dests = dcount(RemoteIP), Conns = sum(Events) by DeviceId, Day = bin(Timestamp, 1d)
+      | summarize BaselineDays = count(), AvgDailyDests = avg(Dests), StdDailyDests = stdev(Dests), AvgDailyConns = avg(Conns) by DeviceId;
+  let window = materialize(conns({start}, {end}));
+  let newdests = window
+      | join kind=leftanti known on DeviceId, RemoteIP
+      | summarize NewDestinations = dcount(RemoteIP), NewDestProcesses = make_set(tolower(InitiatingProcessFileName), 5), SampleNewIPs = make_set(RemoteIP, 5),
+          SampleNewUrls = make_set_if(RemoteUrl, isnotempty(RemoteUrl), 5) by DeviceId, Day = bin(Timestamp, 1d);
+  window
+  | summarize DeviceName = take_any(DeviceName), Destinations = dcount(RemoteIP), Connections = sum(Events) by DeviceId, Day = bin(Timestamp, 1d)
+  | join kind=leftouter basestats on DeviceId
+  | join kind=leftouter newdests on DeviceId, Day
+  | extend NewDestinations = coalesce(NewDestinations, 0), AvgDailyDests = round(coalesce(AvgDailyDests, 0.0), 1), StdDailyDests = round(coalesce(StdDailyDests, 0.0), 1)
+  | extend DestZScore = round((Destinations - AvgDailyDests) / max_of(StdDailyDests, 1.0), 1), ConnRatio = round(Connections / max_of(coalesce(AvgDailyConns, 0.0), 1.0), 1)
+  | where BaselineDays >= 3 and NewDestinations >= {min_new_destinations} and DestZScore >= 3
+  | project DeviceName, Day, Destinations, NewDestinations, AvgDailyDests, StdDailyDests, DestZScore, Connections, ConnRatio, BaselineDays,
+      NewDestProcesses, SampleNewIPs, SampleNewUrls
+  | order by DestZScore desc, NewDestinations desc
+  | take 200

@@ -1,0 +1,45 @@
+id: container_exposure_subscription
+title: Subscription-scoped permissions around the cluster (Exposure Graph)
+description: 'Fallback when the cluster identities show no paths: identities (users, service principals, managed identities,
+  groups) with permissions on storage, key vaults, VMs, databases, Cognitive Services, registries and network resources in
+  the cluster''s subscription, with role and scope level (Subscription or ResourceGroup). AKS/Arc only. (EQ13)'
+scenarios:
+- container
+entity_types:
+- cloud
+tables:
+- ExposureGraphNodes
+- ExposureGraphEdges
+default_hours: 24
+max_hours: 720
+state_table: true
+params:
+  clusters:
+    type: text[]
+    required: true
+kql: |-
+  let ClusterNames = {clusters};
+  let SubIds = toscalar(ExposureGraphNodes
+      | where NodeName in~ (ClusterNames)
+      | where NodeLabel in (dynamic(["microsoft.containerservice/managedclusters", "microsoft.kubernetes/connectedclusters"]))
+      | extend SubId = extract("/subscriptions/([^/]+)", 1, tostring(NodeProperties.rawData.azureResourceId))
+      | where isnotempty(SubId)
+      | summarize make_set(SubId, 10));
+  let RelevantTypes = dynamic(["microsoft.storage/storageaccounts", "microsoft.keyvault/vaults", "microsoft.compute/virtualmachines",
+      "microsoft.sql/servers", "microsoft.dbforpostgresql/servers", "microsoft.dbformysql/servers", "microsoft.documentdb/databaseaccounts",
+      "microsoft.cognitiveservices/accounts", "microsoft.containerregistry/registries", "microsoft.network/loadbalancers",
+      "microsoft.network/publicipaddresses", "microsoft.network/virtualnetworks"]);
+  ExposureGraphEdges
+  | where array_length(SubIds) > 0
+  | where EdgeLabel == "has permissions to" and TargetNodeLabel in (RelevantTypes)
+  | extend roleAssignmentScope = tostring(parse_json(tostring(EdgeProperties.rawData)).permissions.roles[0].roleAssignmentId)
+  | where roleAssignmentScope has_any (SubIds)
+  | extend Roles = parse_json(tostring(EdgeProperties.rawData))
+  | mv-expand RoleRaw = parse_json(tostring(Roles.permissions.roles))
+  | extend RoleName = tostring(parse_json(tostring(RoleRaw)).name), RoleScope = tostring(parse_json(tostring(RoleRaw)).roleAssignmentId)
+  | join kind=inner (ExposureGraphNodes | where NodeLabel in ("user", "serviceprincipal", "managedidentity", "group")
+      | project SourceNodeIdentity = NodeId, IdentityName = NodeName, IdentityLabel = NodeLabel) on $left.SourceNodeId == $right.SourceNodeIdentity
+  | extend ScopeLevel = case(RoleScope has "/resourceGroups/", "ResourceGroup", "Subscription")
+  | project IdentityName, IdentityLabel, TargetName = TargetNodeName, TargetLabel = TargetNodeLabel, RoleName, ScopeLevel
+  | order by ScopeLevel asc, TargetLabel asc
+  | take 300

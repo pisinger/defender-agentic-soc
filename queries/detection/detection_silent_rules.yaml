@@ -1,0 +1,60 @@
+id: detection_silent_rules
+title: Detections and detection sources that went silent
+description: 'Alert titles (normalized) and detection sources that fired on at least min_baseline_days distinct days in
+  the baseline before the window but not at all in the window (stopped), or far less than the baseline rate predicts (dropped).
+  Rare detections below the day threshold are excluded, and a gap within the usual interval is shown as quiet. A stop can
+  mean a broken or disabled rule, an offboarded sensor, a lost connector or simply no attacker activity; confirm with
+  ingestion and admin-change queries before calling it a blind spot. Window plus baseline must stay within 30 days. Defender for Cloud sample alerts are excluded.'
+scenarios:
+- detection
+- hunting
+entity_types: []
+tables:
+- AlertInfo
+default_hours: 168
+max_hours: 168
+params:
+  baseline_days:
+    type: int
+    required: false
+    default: 21
+    min: 7
+    max: 23
+  min_baseline_days:
+    type: int
+    required: false
+    default: 3
+    min: 2
+    max: 23
+kql: |-
+  let windowDays = max_of(1.0, ({end} - {start}) / 1d);
+  let alerts = AlertInfo
+      | where Timestamp between (({start} - {baseline_days} * 1d) .. {end})
+      | where Title !startswith "[SAMPLE ALERT]"
+      | where DetectionSource != "Manual"
+      | summarize arg_min(Timestamp, Title, ServiceSource, DetectionSource) by AlertId
+      | extend Rule = replace_regex(replace_regex(Title, @"[^\s@]+@[^\s@]+", "<account>"), @"[0-9]+", "#");
+  let byRule = alerts
+      | summarize BaselineAlerts = dcountif(AlertId, Timestamp < {start}), BaselineDays = dcountif(startofday(Timestamp), Timestamp < {start}),
+          RecentAlerts = dcountif(AlertId, Timestamp >= {start}), LastSeen = max(Timestamp), ServiceSource = take_any(ServiceSource)
+          by Name = Rule, DetectionSource
+      | extend Level = "rule";
+  let bySource = alerts
+      | summarize BaselineAlerts = dcountif(AlertId, Timestamp < {start}), BaselineDays = dcountif(startofday(Timestamp), Timestamp < {start}),
+          RecentAlerts = dcountif(AlertId, Timestamp >= {start}), LastSeen = max(Timestamp), ServiceSource = take_any(ServiceSource),
+          Rules = dcount(Rule) by DetectionSource
+      | extend Level = "detection source", Name = DetectionSource;
+  union byRule, bySource
+  | where BaselineDays >= {min_baseline_days}
+  | extend ExpectedRecent = round(BaselineAlerts * windowDays / {baseline_days}, 1), UsualGapDays = round(todouble({baseline_days}) / BaselineDays, 1),
+      DaysSilent = round(({end} - LastSeen) / 1d, 1)
+  | extend Status = case(
+      RecentAlerts == 0 and DaysSilent >= 2 * UsualGapDays, "stopped",
+      RecentAlerts == 0, "quiet (gap within usual interval)",
+      ExpectedRecent >= 5 and RecentAlerts < 0.2 * ExpectedRecent, "dropped over 80%",
+      "")
+  | where isnotempty(Status)
+  | project Level, Name = substring(Name, 0, 150), ServiceSource, DetectionSource, Status, BaselineAlerts, BaselineDays, UsualGapDays,
+      ExpectedRecent, RecentAlerts, LastSeen, DaysSilent, Rules
+  | order by Level desc, Status asc, BaselineDays desc
+  | take 200

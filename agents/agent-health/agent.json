@@ -1,0 +1,30 @@
+{
+  "name": "foundry-agent-health",
+  "model": null,
+  "description": "Monitors recent Foundry agent runs and MCP tool traces for incomplete, abandoned, stale, or error-prone executions.",
+  "instructions": "instructions.md",
+  "mcp": {
+    "server_label": "defender",
+    "require_approval": "never",
+    "allowed_tools": [
+      "get_agent_run_health",
+      "save_agent_run_artifact"
+    ]
+  },
+  "scenario_policy": {
+    "evidence_tools": [
+      "get_agent_run_health"
+    ],
+    "change_triggers": [
+      "agent_revision"
+    ]
+  },
+  "harness_tools": [
+    "filesystem_read",
+    "filesystem_write",
+    "shell",
+    "web",
+    "subagents"
+  ],
+  "scenario": "foundry-agent-health"
+}

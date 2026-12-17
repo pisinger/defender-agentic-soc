@@ -1,0 +1,63 @@
+id: detection_overlapping_rules
+title: Overlapping detections on the same entity and technique
+description: 'Sets of different detections (normalized alert titles) that alert on the same impacted entity with the same
+  ATT&CK parent technique (or the same tactic when an alert has no technique) within the same window_minutes time bucket,
+  with occurrences, entities, sources and example alert IDs. Repeated overlap points to duplicate rules or a custom rule
+  that re-detects what a built-in detection already covers; buckets are fixed, so pairs across a bucket edge are missed. Defender for Cloud sample alerts are excluded.'
+scenarios:
+- detection
+- hunting
+entity_types:
+- alert
+tables:
+- AlertInfo
+- AlertEvidence
+default_hours: 168
+max_hours: 720
+params:
+  window_minutes:
+    type: int
+    required: false
+    default: 60
+    min: 5
+    max: 1440
+  min_rules:
+    type: int
+    required: false
+    default: 2
+    min: 2
+    max: 10
+kql: |-
+  let alerts = AlertInfo
+      | where Timestamp between ({start} .. {end})
+      | where Title !startswith "[SAMPLE ALERT]"
+      | where DetectionSource != "Manual"
+      | summarize arg_min(Timestamp, Title, ServiceSource, DetectionSource, AttackTechniques, Category) by AlertId
+      | extend Rule = replace_regex(replace_regex(Title, @"[^\s@]+@[^\s@]+", "<account>"), @"[0-9]+", "#")
+      | extend Techs = parse_json(AttackTechniques)
+      | mv-expand T = iff(array_length(Techs) > 0, Techs, dynamic([""])) to typeof(string)
+      | extend Match = iff(isnotempty(T), coalesce(extract(@"\(((AML\.)?T[0-9]+)", 1, T), T), strcat("tactic:", Category))
+      | distinct AlertId, Timestamp, Rule, ServiceSource, DetectionSource, Match;
+  let entities = AlertEvidence
+      | where Timestamp between ({start} .. {end})
+      | where EvidenceRole == "Impacted" or EntityType in ("User", "Mailbox", "Machine", "CloudResource", "AIAgent")
+      | extend Entity = tolower(case(
+          EntityType in ("User", "Mailbox"), coalesce(AccountUpn, AccountObjectId, AccountSid, AccountName),
+          EntityType == "Machine", coalesce(DeviceName, DeviceId),
+          EntityType == "Ip", RemoteIP,
+          EntityType == "Url", RemoteUrl,
+          EntityType in ("File", "Process"), coalesce(SHA256, SHA1, FileName),
+          coalesce(AccountUpn, DeviceName, RemoteIP, RemoteUrl, SHA256, FileName, Application, ResourceID, CloudResource, OAuthApplicationId)))
+      | where isnotempty(Entity)
+      | distinct AlertId, Entity = strcat(EntityType, ":", Entity);
+  alerts
+  | join kind=inner entities on AlertId
+  | summarize Rules = make_set(Rule, 10), Sources = make_set(DetectionSource, 10), AlertIds = make_set(AlertId, 10)
+      by Entity, Match, Bucket = bin(Timestamp, {window_minutes} * 1m)
+  | where array_length(Rules) >= {min_rules}
+  | extend RuleSet = strcat_array(array_sort_asc(Rules), " | "), CrossSource = array_length(Sources) > 1
+  | summarize Occurrences = count(), Entities = dcount(Entity), Matches = make_set(Match, 10), Sources = make_set(Sources, 10),
+      CrossSource = max(toint(CrossSource)), ExampleEntities = make_set(substring(Entity, 0, 100), 3), ExampleAlertIds = make_set(AlertIds, 6),
+      First = min(Bucket), Last = max(Bucket) by RuleSet = substring(RuleSet, 0, 400)
+  | order by Occurrences desc
+  | take 200

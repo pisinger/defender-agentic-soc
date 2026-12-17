@@ -1,0 +1,92 @@
+id: network_beaconing
+title: Beacon-like periodic connections to rare public destinations
+description: 'Noisy by nature: a lead for pivots, never an alert or verdict on its own. Per device and process, successful public
+  connections with a low coefficient of variation between intervals to destinations that at most max_devices devices reached.
+  Regular timing fits C2 beaconing but far more often update checks, sync and management agents. To cut that noise by default:
+  binaries under Windows, Program Files and ProgramData\\Microsoft are skipped (script hosts and LOLBins are always kept;
+  include_installed 1 keeps them), and average intervals above max_interval_minutes (default 360) are dropped because daily or
+  hourly check-ins dominate false positives. Version-info company names are not used: they are often empty in network events.
+  Corroborate any row with process lineage, signer, file prevalence and destination reputation before treating it as suspicious.'
+scenarios:
+- network
+- hunting
+- device
+entity_types:
+- device
+- ip
+- domain
+tables:
+- DeviceNetworkEvents
+default_hours: 168
+max_hours: 720
+params:
+  devices:
+    type: device[]
+    required: false
+  exclude_processes:
+    type: text[]
+    required: false
+  include_installed:
+    type: int
+    required: false
+    default: 0
+    min: 0
+    max: 1
+  min_connections:
+    type: int
+    required: false
+    default: 12
+    min: 4
+    max: 1000
+  max_cv_percent:
+    type: int
+    required: false
+    default: 30
+    min: 1
+    max: 100
+  max_interval_minutes:
+    type: int
+    required: false
+    default: 360
+    min: 1
+    max: 1440
+  max_devices:
+    type: int
+    required: false
+    default: 3
+    min: 1
+    max: 50
+kql: |-
+  let lolbins = dynamic(["powershell.exe", "pwsh.exe", "rundll32.exe", "regsvr32.exe", "mshta.exe", "wscript.exe", "cscript.exe", "msbuild.exe",
+      "installutil.exe", "certutil.exe", "bitsadmin.exe", "cmd.exe", "dllhost.exe"]);
+  let conns = materialize(
+      DeviceNetworkEvents
+      | where Timestamp between ({start} .. {end})
+      | where ActionType == "ConnectionSuccess" and RemoteIPType == "Public"
+      | where array_length({exclude_processes}) == 0 or InitiatingProcessFileName !in~ ({exclude_processes})
+      | where {include_installed} == 1 or InitiatingProcessFileName in~ (lolbins)
+          or not(InitiatingProcessFolderPath has_any (@"\windows\", @"\program files", @"\programdata\microsoft\"))
+      | extend Process = tolower(InitiatingProcessFileName), Destination = tolower(iff(isnotempty(RemoteUrl), RemoteUrl, RemoteIP))
+      | project Timestamp, DeviceId, DeviceName, Process, InitiatingProcessFolderPath, Destination, RemoteIP, RemotePort
+  );
+  let rare = conns | summarize FleetDevices = dcount(DeviceId) by Destination | where FleetDevices <= {max_devices};
+  conns
+  | where array_length({devices}) == 0 or DeviceName in~ ({devices})
+  | join kind=inner rare on Destination
+  | sort by DeviceId asc, Process asc, Destination asc, RemotePort asc, Timestamp asc
+  | extend SameGroup = DeviceId == prev(DeviceId) and Process == prev(Process) and Destination == prev(Destination) and RemotePort == prev(RemotePort)
+  | extend DeltaSec = iff(SameGroup, datetime_diff('second', Timestamp, prev(Timestamp)), long(null))
+  | where isnotnull(DeltaSec) and DeltaSec >= 5
+  | summarize Intervals = count(), AvgIntervalSec = avg(DeltaSec), StdIntervalSec = stdev(DeltaSec), MedianIntervalSec = percentile(DeltaSec, 50),
+      RemoteIPs = make_set(RemoteIP, 5), FolderPath = take_any(InitiatingProcessFolderPath), FleetDevices = take_any(FleetDevices),
+      First = min(Timestamp), Last = max(Timestamp)
+      by DeviceName, Process, Destination, RemotePort
+  | where Intervals + 1 >= {min_connections}
+  | extend CvPercent = round(100.0 * StdIntervalSec / AvgIntervalSec, 1), AvgIntervalSec = round(AvgIntervalSec, 0)
+  | where CvPercent <= {max_cv_percent} and AvgIntervalSec <= 60 * {max_interval_minutes}
+  | summarize Destinations = dcount(Destination), DestinationSample = make_set(strcat(Destination, ":", RemotePort), 5),
+      Connections = sum(Intervals + 1), MinAvgIntervalSec = min(AvgIntervalSec), MinCvPercent = min(CvPercent),
+      FleetDevices = max(FleetDevices), RemoteIPs = make_set(RemoteIPs, 10), FolderPath = take_any(FolderPath), First = min(First), Last = max(Last)
+      by DeviceName, Process
+  | sort by MinCvPercent asc, Connections desc
+  | take 200

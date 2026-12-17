@@ -1,0 +1,67 @@
+id: cloud_rg_identity_access
+title: Identities with Azure RBAC access to one resource group
+description: 'Users, groups, service principals and managed identities with ''has permissions to'' / ''has role on'' edges
+  onto the resource group itself or resources in it (Exposure Graph): role names, scope levels of the role assignments (ManagementGroup,
+  Subscription, ResourceGroup, Resource), resource count and samples, whether any role is high-privilege (Owner, Contributor,
+  User Access Administrator, RBAC Administrator, Key Vault Administrator, Storage Blob Data Owner, Virtual Machine Contributor
+  ...), and the over-provisioned / inactive flags where the graph provides them. Top N (max 20), high privilege and widest
+  access first.'
+scenarios:
+- cloud-posture
+entity_types:
+- cloud
+- user
+tables:
+- ExposureGraphNodes
+- ExposureGraphEdges
+default_hours: 24
+max_hours: 720
+state_table: true
+params:
+  subscription_id:
+    type: guid
+    required: true
+  resource_group:
+    type: text
+    required: true
+  top:
+    type: int
+    required: false
+    default: 20
+    min: 1
+    max: 20
+kql: |-
+  let RgPrefix = tolower(strcat("/subscriptions/", {subscription_id}, "/resourcegroups/", {resource_group}, "/"));
+  let RgArm = substring(RgPrefix, 0, strlen(RgPrefix) - 1);
+  let HighPriv = dynamic(["Owner", "Contributor", "User Access Administrator", "Role Based Access Control Administrator",
+      "Key Vault Administrator", "Key Vault Secrets Officer", "Storage Account Contributor", "Storage Blob Data Owner", "Virtual Machine Contributor",
+      "Virtual Machine Administrator Login", "Website Contributor", "Logic App Contributor", "Managed Identity Operator"]);
+  let Targets = ExposureGraphNodes
+      | where not(Categories has "finding")
+      | where EntityIds has "AzureResourceId"
+      | where NodeLabel != "microsoft.authorization/roleassignments"
+      | mv-expand E = EntityIds
+      | where tostring(E.type) == "AzureResourceId"
+      | extend ArmId = tolower(tostring(E.id))
+      | where ArmId startswith RgPrefix or ArmId == RgArm
+      | distinct NodeId;
+  ExposureGraphEdges
+  | where EdgeLabel in ("has permissions to", "has role on")
+  | where TargetNodeId in (Targets)
+  | extend Raw = EdgeProperties.rawData
+  | extend RoleList = iff(array_length(Raw.permissions.roles) > 0, Raw.permissions.roles, Raw.roles.rolePermissions)
+  | mv-expand RoleRaw = RoleList
+  | extend R = parse_json(tostring(RoleRaw))
+  | extend RoleName = coalesce(tostring(R.name), tostring(R.roleValue)),
+      Scope = tolower(extract(@"(?i)^(.*)/providers/microsoft\.authorization/roleassignments/", 1, tostring(R.roleAssignmentId)))
+  | extend ScopeLevel = case(isempty(tostring(R.roleAssignmentId)), "Unknown", isempty(Scope), "Root", Scope startswith "/providers/microsoft.management", "ManagementGroup",
+      Scope matches regex @"^/subscriptions/[^/]+$", "Subscription", Scope matches regex @"^/subscriptions/[^/]+/resourcegroups/[^/]+$", "ResourceGroup", "Resource")
+  | summarize Roles = make_set_if(RoleName, isnotempty(RoleName), 10), ScopeLevels = make_set(ScopeLevel), Resources = dcount(TargetNodeId),
+      SampleResources = make_set(TargetNodeName, 5), ResourceTypes = make_set(TargetNodeLabel, 5),
+      OverProvisioned = countif(tobool(Raw.isOverProvisioned)) > 0, Inactive = countif(tobool(Raw.isIdentityInactive)) > 0
+      by PrincipalName = SourceNodeName, PrincipalType = SourceNodeLabel, PrincipalNodeId = SourceNodeId
+  | extend HighPrivRoles = set_intersect(Roles, HighPriv)
+  | extend HighPrivilege = array_length(HighPrivRoles) > 0
+  | sort by HighPrivilege desc, Resources desc
+  | take {top}
+  | project PrincipalName, PrincipalType, HighPrivilege, HighPrivRoles, Roles, ScopeLevels, Resources, ResourceTypes, SampleResources, OverProvisioned, Inactive, PrincipalNodeId

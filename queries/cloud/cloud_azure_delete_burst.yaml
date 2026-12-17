@@ -1,0 +1,55 @@
+id: cloud_azure_delete_burst
+title: Bursts of Azure resource deletions by one caller
+description: 'Callers that deleted at least threshold distinct Azure resources within one hour (CloudAuditEvents delete operations
+  that ended Succeeded or Accepted). Per caller and hour: resources, resource types, resource groups and subscriptions touched,
+  and flags for destructive targets (resource groups, Key Vaults, Recovery Services / backup vaults, storage accounts, Log Analytics
+  workspaces, disks and snapshots). Planned teardown, deployment stacks and resource group deletion cascades look the same; check
+  the caller and whether the change was planned. A lead for sabotage or ransomware-style impact, not a verdict. Optional subscription_ids
+  scope.'
+scenarios:
+- cloud
+- hunting
+entity_types:
+- cloud
+- user
+tables:
+- CloudAuditEvents
+default_hours: 168
+max_hours: 720
+params:
+  subscription_ids:
+    type: guid[]
+    required: false
+  threshold:
+    type: int
+    required: false
+    default: 20
+    min: 2
+    max: 10000
+kql: |-
+  CloudAuditEvents
+  | where Timestamp between ({start} .. {end})
+  | where ActionType == "CloudAuditEventDelete"
+  | where tostring(RawEventData.eventName) == "EndRequest" and tostring(RawEventData.status) in ("Succeeded", "Accepted")
+  | extend SubscriptionId = tolower(tostring(RawEventData.subscriptionId))
+  | where array_length({subscription_ids}) == 0 or SubscriptionId in~ ({subscription_ids})
+  | extend Claims = parse_json(tostring(RawEventData.claims))
+  | extend CallerUpn = tostring(Claims["http://schemas.xmlsoap.org/ws/2005/05/identity/claims/upn"]), CallerMi = extract(@"([^/]+)$", 1, tostring(Claims.xms_mirid)),
+      CallerAppId = tostring(Claims.appid)
+  | extend Caller = coalesce(CallerUpn, CallerMi, CallerAppId, Account), CallerKind = case(isnotempty(CallerUpn), "user", isnotempty(CallerMi), "managed identity", "app"),
+      Op = tolower(OperationName), Resource = tolower(AzureResourceId), ResourceGroup = tolower(extract(@"(?i)/resourcegroups/([^/]+)", 1, AzureResourceId))
+  | extend ResourceType = tostring(split(Op, "/delete")[0])
+  | summarize Resources = dcount(Resource), Deletes = count(), ResourceTypes = make_set(ResourceType, 15), ResourceGroups = make_set_if(ResourceGroup, isnotempty(ResourceGroup), 15),
+      Subscriptions = dcount(SubscriptionId), CallerIPs = make_set_if(IPAddress, isnotempty(IPAddress), 5),
+      ResourceGroupDeletes = dcountif(Resource, Op == "microsoft.resources/subscriptions/resourcegroups/delete"),
+      KeyVaultDeletes = dcountif(Resource, Op == "microsoft.keyvault/vaults/delete"),
+      BackupDeletes = dcountif(Resource, Op has_any ("microsoft.recoveryservices", "microsoft.dataprotection")),
+      StorageDeletes = dcountif(Resource, Op == "microsoft.storage/storageaccounts/delete"),
+      WorkspaceDeletes = dcountif(Resource, Op == "microsoft.operationalinsights/workspaces/delete"),
+      DiskSnapshotDeletes = dcountif(Resource, Op in ("microsoft.compute/disks/delete", "microsoft.compute/snapshots/delete")),
+      First = min(Timestamp), Last = max(Timestamp)
+      by Caller, CallerKind, Hour = bin(Timestamp, 1h)
+  | where Resources >= {threshold}
+  | extend DestructiveTargets = ResourceGroupDeletes + KeyVaultDeletes + BackupDeletes + StorageDeletes + WorkspaceDeletes + DiskSnapshotDeletes
+  | sort by DestructiveTargets desc, Resources desc
+  | take 200

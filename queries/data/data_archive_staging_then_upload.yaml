@@ -1,0 +1,83 @@
+id: data_archive_staging_then_upload
+title: Large archives created in user folders followed by uploads from the same device
+description: Archive files (zip, 7z, rar, tar and similar) of at least min_mb created or renamed outside system and download paths,
+  followed within window_minutes on the same device by public connections either to consumer storage, file-transfer, paste or
+  GenAI domains, or from upload-capable tools (rclone, curl, PowerShell, scp and similar) to non-vendor hosts. Staging then sending is a classic
+  exfiltration chain; backups and software builds also create archives, so check the archive name, creator and destinations.
+scenarios:
+- data
+- device
+- hunting
+entity_types:
+- device
+- user
+- file
+- domain
+tables:
+- DeviceFileEvents
+- DeviceNetworkEvents
+default_hours: 168
+max_hours: 720
+params:
+  devices:
+    type: device[]
+    required: false
+  min_mb:
+    type: int
+    required: false
+    default: 10
+    min: 0
+    max: 100000
+  window_minutes:
+    type: int
+    required: false
+    default: 60
+    min: 5
+    max: 1440
+kql: |-
+  let tools = dynamic(["rclone.exe", "rclone", "curl.exe", "curl", "wget.exe", "wget", "powershell.exe", "pwsh.exe", "pwsh", "python.exe", "python3",
+      "bitsadmin.exe", "certutil.exe", "scp.exe", "scp", "sftp.exe", "sftp", "pscp.exe", "psftp.exe", "winscp.exe", "filezilla.exe", "ftp.exe",
+      "megacmd.exe", "megasync.exe", "nc.exe", "ncat.exe", "rsync", "azcopy.exe", "azcopy", "aws.exe", "aws", "gsutil"]);
+  let storage = dynamic(["dropbox", "drive.google.com", "drive.usercontent.google.com", "onedrive.live.com", "storage.live.com", "1drv.ms", "box.com",
+      "boxcloud.com", "mega.nz", "mega.io", "mega.co.nz", "pcloud.com", "icloud.com", "mediafire.com", "4shared.com", "wetransfer.com", "we.tl",
+      "sendspace.com", "gofile.io", "file.io", "transfer.sh", "temp.sh", "files.fm", "filebin.net", "catbox.moe", "anonfiles.com", "bashupload.com",
+      "oshi.at", "swisstransfer.com", "pastebin.com", "paste.ee", "hastebin.com", "privatebin.net", "rentry.co", "justpaste.it", "termbin.com",
+      "chatgpt.com", "chat.openai.com", "claude.ai", "gemini.google.com", "perplexity.ai", "poe.com", "deepseek.com", "chat.mistral.ai",
+      "huggingface.co", "grok.com", "copilot.microsoft.com"]);
+  let archives = materialize(DeviceFileEvents
+      | where Timestamp between ({start} .. {end})
+      | where ActionType in ("FileCreated", "FileRenamed", "FileModified")
+      | where array_length({devices}) == 0 or DeviceName has_any ({devices})
+      | extend Lower = tolower(FileName)
+      | where Lower matches regex @"\.(zip|7z|rar|tar|gz|tgz|bz2|xz|zst|cab)$" or Lower matches regex @"\.(7z|zip|rar)\.\d{{3}}$"
+      | where FileSize >= {min_mb} * 1048576
+      | where isempty(FileOriginUrl) and isempty(FileOriginReferrerUrl)
+      | where not(FolderPath has_any (@"\Windows\", @"\Program Files", @"\ProgramData\Microsoft\", @"\AppData\Local\Microsoft\", @"\AppData\Local\Packages\",
+          @"\WindowsApps\", @"\$Recycle.Bin\", "/var/lib/", "/var/cache/", "/usr/", "/opt/microsoft/", "/proc/"))
+      | summarize arg_max(Timestamp, FolderPath, FileSize, SHA256, InitiatingProcessFileName, InitiatingProcessCommandLine, InitiatingProcessAccountUpn,
+          InitiatingProcessAccountName) by DeviceId, DeviceName, FileName
+      | project ArchiveTime = Timestamp, DeviceId, DeviceName, FileName, FolderPath, SizeMB = round(FileSize / 1048576.0, 1), SHA256,
+          Creator = InitiatingProcessFileName, CreatorCommandLine = substring(InitiatingProcessCommandLine, 0, 200),
+          Account = coalesce(InitiatingProcessAccountUpn, InitiatingProcessAccountName));
+  let net = DeviceNetworkEvents
+      | where Timestamp between ({start} .. ({end} + {window_minutes} * 1m))
+      | where DeviceId in ((archives | project DeviceId))
+      | where ActionType in ("ConnectionSuccess", "HttpConnectionInspected", "SslConnectionInspected") and RemoteIPType == "Public"
+      | extend Process = tolower(InitiatingProcessFileName), Host = tolower(extract(@"^(?:[a-z]+://)?([^/:]+)", 1, RemoteUrl))
+      | extend Vendor = Host has_any ("microsoft.com", "windowsupdate.com", "windows.com", "office.com", "office.net", "msftconnecttest.com",
+          "digicert.com", "msocsp.com", "verisign.com", "globalsign.com", "letsencrypt.org", "lencr.org", "sectigo.com", "usertrust.com")
+      | extend StorageHit = isnotempty(Host) and Host has_any (storage), ToolHit = Process in (tools) and not(Vendor)
+      | where StorageHit or ToolHit
+      | project NetTime = Timestamp, DeviceId, Process, Host, RemoteIP, RemotePort, StorageHit, ToolHit,
+          NetCommandLine = substring(InitiatingProcessCommandLine, 0, 200);
+  archives
+  | join kind=inner net on DeviceId
+  | where NetTime between (ArchiveTime .. (ArchiveTime + {window_minutes} * 1m))
+  | summarize Connections = count(), StorageConnections = countif(StorageHit), ToolConnections = countif(ToolHit),
+      Destinations = make_set(coalesce(Host, RemoteIP), 10), Processes = make_set(Process, 5), NetCommandLines = make_set(NetCommandLine, 3),
+      FirstUpload = min(NetTime), LastUpload = max(NetTime)
+      by ArchiveTime, DeviceName, Account, FileName, FolderPath, SizeMB, SHA256, Creator, CreatorCommandLine
+  | extend Score = iff(StorageConnections > 0, 2, 0) + iff(ToolConnections > 0, 1, 0) + iff(SizeMB >= 100, 1, 0)
+      + iff(FolderPath has_any (@"\Temp\", @"\Public\", @"\PerfLogs\", "/tmp/", "/dev/shm/"), 1, 0)
+  | order by Score desc, SizeMB desc
+  | take 200

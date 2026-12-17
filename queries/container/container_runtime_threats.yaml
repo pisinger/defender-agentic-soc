@@ -1,0 +1,72 @@
+id: container_runtime_threats
+title: Runtime threat events in a cluster
+description: Event rows (up to 200) from CloudProcessEvents that match binary drift, crypto mining, reverse shells (mkfifo
+  from aks-log-collect excluded), reconnaissance tools and commands, kubectl/helm inside pods, secret/shadow reads, or unexpected
+  processes in system namespaces, each with a ThreatCategory, namespace, pod, container, image, process, command line and
+  parent. (MQ1-Pass1, replaces Q3-Q6, Q18)
+scenarios:
+- container
+entity_types:
+- cloud
+tables:
+- CloudProcessEvents
+default_hours: 168
+max_hours: 720
+params:
+  clusters:
+    type: text[]
+    required: false
+  namespaces:
+    type: text[]
+    required: false
+  pods:
+    type: text[]
+    required: false
+kql: |-
+  CloudProcessEvents
+  | where Timestamp between ({start} .. {end})
+  | extend ClusterName = case(
+      isnotempty(AzureResourceId), extract(@"(?i)/(?:managedClusters|connectedClusters)/([^/]+)", 1, AzureResourceId),
+      isnotempty(AwsResourceName), extract(@"[^/]+$", 0, AwsResourceName),
+      isnotempty(GcpFullResourceName), extract(@"[^/]+$", 0, GcpFullResourceName),
+      "unknown"),
+      Platform = case(
+      AzureResourceId has "/managedClusters/", "AKS",
+      AzureResourceId has "/connectedClusters/", "Arc",
+      isnotempty(AwsResourceName), "EKS",
+      isnotempty(GcpFullResourceName), "GKE",
+      "Unknown")
+  | where array_length({clusters}) == 0 or ClusterName in~ ({clusters})
+  | where array_length({namespaces}) == 0 or KubernetesNamespace in~ ({namespaces})
+  | where array_length({pods}) == 0 or KubernetesPodName in~ ({pods})
+  | where ActionType == "BinaryDrift"
+      or ProcessCommandLine has_any ("stratum+tcp", "stratum+ssl", "stratum://", "--donate-level", "--coin=", "-o pool.", "xmrig",
+          "xmr-stak", "ccminer", "cgminer", "bfgminer", "cpuminer", "minerd", "minergate", "ethminer", "nbminer", "t-rex",
+          "phoenixminer", "lolminer", "nicehash", "hashrate", "cryptonight", "randomx", "kawpow", "ethash")
+      or ProcessName in~ ("xmrig", "xmr-stak", "ccminer", "cgminer", "bfgminer", "cpuminer", "minerd", "ethminer", "nbminer",
+          "t-rex", "phoenixminer", "lolminer")
+      or ProcessCommandLine has_any ("/dev/tcp/", "/dev/udp/", "bash -i", "sh -i", "nc -e", "ncat -e", "netcat -e",
+          "python -c 'import socket", "python3 -c 'import socket", "perl -e 'use Socket", "ruby -rsocket",
+          "php -r '$sock=fsockopen", "mkfifo", "mknod", "socat", "exec 5<>/dev/tcp")
+      or ProcessName in~ ("nmap", "masscan", "zmap", "nikto", "gobuster", "dirb", "ffuf", "linpeas", "pspy", "deepce", "amicontained")
+      or (ProcessName in~ ("curl", "wget") and ProcessCommandLine has_any (".sh", ".py", "pastebin", "raw.github", "transfer.sh",
+          "-o /tmp", "-O /tmp", "| sh", "| bash"))
+      or (ProcessName in~ ("kubectl", "helm") and KubernetesNamespace != "")
+      or ProcessCommandLine has_any ("kubectl get secrets", "kubectl get configmap", "kubectl exec", "cat /etc/shadow",
+          "cat /etc/passwd", "cat /var/run/secrets/kubernetes.io", "capsh --print")
+      or (KubernetesNamespace in ("kube-system", "kube-public", "kube-node-lease", "gatekeeper-system")
+          and ProcessName !in ("pause", "coredns", "etcd", "kube-proxy", "kube-apiserver", "kube-controller-manager", "kube-scheduler"))
+  | where not(ParentProcessName == "aks-log-collect" and ProcessCommandLine has "mkfifo")
+  | extend ThreatCategory = case(
+      ActionType == "BinaryDrift", "BinaryDrift",
+      ProcessCommandLine has_any ("stratum", "xmrig", "mining", "hashrate", "cryptonight", "randomx")
+          or ProcessName in~ ("xmrig", "xmr-stak", "ccminer", "cpuminer", "minerd", "ethminer"), "CryptoMining",
+      ProcessCommandLine has_any ("/dev/tcp/", "/dev/udp/", "bash -i", "sh -i", "nc -e", "ncat -e", "socat", "mkfifo"), "ReverseShell",
+      ProcessName in~ ("nmap", "masscan", "nikto", "gobuster", "linpeas", "pspy", "deepce")
+          or ProcessCommandLine has_any ("kubectl get secrets", "cat /etc/shadow", "capsh --print"), "Reconnaissance",
+      KubernetesNamespace in ("kube-system", "kube-public", "kube-node-lease", "gatekeeper-system"), "SensitiveNamespace",
+      "Other")
+  | project Timestamp, ClusterName, ThreatCategory, KubernetesNamespace, KubernetesPodName, ContainerName, ContainerImageName,
+      ProcessName, ProcessCommandLine, ParentProcessName, ActionType, FileName, FolderPath
+  | order by ThreatCategory asc, Timestamp desc
+  | take 200

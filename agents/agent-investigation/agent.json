@@ -1,0 +1,75 @@
+{
+  "name": "ps-agent-investigation",
+  "model": null,
+  "description": "Evidence-led Defender investigation of the AI agents in an incident (Foundry, Copilot Studio, Security Copilot, Agent 365): runtime actions, tools, prompts and content-filter results, Graph activity, identity, permissions and exposure.",
+  "instructions": "instructions.md",
+  "mcp": {
+    "server_label": "defender",
+    "require_approval": "never",
+    "allowed_tools": [
+      "get_incident",
+      "run_hunting_query",
+      "match_threat_indicators",
+      "lookup_threat_intel",
+      "get_investigation_memory",
+      "get_long_term_memory",
+      "save_long_term_memory",
+      "get_entity_history",
+      "save_entity_finding",
+      "list_queries",
+      "run_named_query",
+      "get_tenant_footprint",
+      "get_available_data_sources",
+      "get_entity_alert_profile",
+      "get_data_source_schema",
+      "get_hunt_history",
+      "save_hunt_summary",
+      "save_agent_run_artifact"
+    ]
+  },
+  "a2a_card": {
+    "description": "Investigates the AI agents in a Defender XDR incident for misuse or compromise: prompt injection and jailbreaks, unexpected tools or tool sources, code execution, data leaving through mail or webhooks, unusual Graph writes, new sign-in infrastructure, permission changes and broad exposure. Read-only. Input: a Defender incident ID; covers alerts with AIAgent evidence, Defender for AI and Agent 365 alerts; returns a report ending with an incident-update JSON proposal.",
+    "skills": [
+      {
+        "id": "ai-agent-compromise",
+        "name": "AI agent investigation",
+        "description": "Investigates the AI-agent alerts of a Defender incident and returns a verdict per agent with an incident-update JSON proposal (scope_complete, uncovered_alert_ids).",
+        "tags": [
+          "ai-agent",
+          "foundry",
+          "copilot-studio",
+          "agent-365"
+        ],
+        "examples": [
+          "Investigate Defender incident 12345. Cover the AI-agent alerts and return your report with the JSON block."
+        ]
+      }
+    ]
+  },
+  "scenario_policy": {
+    "evidence_tools": [
+      "get_incident",
+      "run_hunting_query",
+      "run_named_query"
+    ],
+    "change_triggers": [
+      "alerts",
+      "evidence",
+      "merge",
+      "comments",
+      "reopen",
+      "severity",
+      "agent_revision"
+    ],
+    "incident_write": "",
+    "hunt_memory": true
+  },
+  "harness_tools": [
+    "filesystem_read",
+    "filesystem_write",
+    "shell",
+    "web",
+    "subagents"
+  ],
+  "scenario": "ps-agent-investigation"
+}

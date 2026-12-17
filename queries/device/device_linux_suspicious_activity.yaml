@@ -1,0 +1,73 @@
+id: device_linux_suspicious_activity
+title: Suspicious Linux shell, persistence and privilege changes
+description: 'Linux hunts: downloads piped to a shell, Base64 decoded into a shell, reverse-shell patterns, execution from /tmp,
+  /var/tmp or /dev/shm, history clearing, user and sudo group changes, and file writes to cron, sudoers, systemd units,
+  authorized_keys or ld.so.preload by processes other than package managers. Configuration management and cloud agents can
+  match; rare actors are the leads.'
+scenarios:
+- device
+- hunting
+entity_types:
+- device
+- user
+tables:
+- DeviceProcessEvents
+- DeviceFileEvents
+default_hours: 168
+max_hours: 720
+params:
+  devices:
+    type: device[]
+    required: false
+kql: |-
+  let pkg = dynamic(["dpkg", "apt", "apt-get", "unattended-upgr", "yum", "dnf", "rpm", "zypper", "snapd", "packagekitd", "cloud-init", "systemd", "systemctl",
+      "mdatp", "wdavdaemon", "waagent", "puppet", "chef-client", "salt-minion", "ansible", "useradd", "groupadd", "usermod", "passwd", "visudo", "crontab"]);
+  union
+  (DeviceProcessEvents
+  | where Timestamp between ({start} .. {end})
+  | where array_length({devices}) == 0 or DeviceName has_any ({devices})
+  | where FolderPath startswith "/"
+  | extend Cmd = ProcessCommandLine
+  | extend Category = case(
+      Cmd matches regex @"(curl|wget)\s[^|;]*\|\s*(sudo\s+)?(ba|z|da|k)?sh\b" or Cmd matches regex @"(curl|wget)\s[^|;]*\|\s*(sudo\s+)?python", "Download piped to shell",
+      Cmd has "base64" and Cmd matches regex @"base64\s+(-d|--decode)[^|]*\|\s*(ba|z|da)?sh\b", "Base64 decoded into shell",
+      Cmd has "/dev/tcp/" or Cmd has "/dev/udp/" or Cmd matches regex @"\bn(c|cat)\b.*\s-e\s" or Cmd matches regex @"(ba)?sh\s+-i\s+>&" or (Cmd has "socat" and Cmd has "exec:") or (Cmd has "mkfifo" and Cmd has_any ("nc ", "ncat", "telnet")), "Reverse shell pattern",
+      FolderPath matches regex @"^(/tmp/|/var/tmp/|/dev/shm/)", "Execution from temp path",
+      Cmd has_any ("history -c", "unset histfile", "histsize=0", "/dev/null > ~/.bash_history", "rm ~/.bash_history", "rm -f ~/.bash_history"), "History clearing",
+      FileName in ("useradd", "adduser") or (FileName == "usermod" and Cmd matches regex @"-a?G\s*\S*(sudo|wheel|root|admin)"), "User or sudo group change",
+      FileName == "chmod" and Cmd has "+s", "SetUID bit set",
+      "")
+  | where isnotempty(Category)
+  | project Timestamp, DeviceName, Category, Actor = InitiatingProcessFileName, Account = AccountName, Detail = ProcessCommandLine),
+  (DeviceFileEvents
+  | where Timestamp between ({start} .. {end})
+  | where array_length({devices}) == 0 or DeviceName has_any ({devices})
+  | where FolderPath startswith "/etc/" or FolderPath startswith "/var/spool/cron" or FolderPath has "/.ssh/" or FolderPath startswith "/lib/systemd/system" or FolderPath startswith "/usr/lib/systemd/system"
+  | where ActionType in ("FileCreated", "FileModified", "FileRenamed")
+  | extend Category = case(
+      FolderPath startswith "/etc/cron" or FolderPath startswith "/var/spool/cron" or FolderPath == "/etc/crontab", "Cron change",
+      FolderPath startswith "/etc/sudoers", "Sudoers change",
+      FileName == "authorized_keys" or FileName == "authorized_keys2", "SSH authorized_keys change",
+      FolderPath == "/etc/ld.so.preload", "ld.so.preload change",
+      FolderPath matches regex @"/systemd/system/.*\.(service|timer)$", "Systemd unit change",
+      FolderPath in ("/etc/passwd", "/etc/shadow", "/etc/group"), "Account database change",
+      "")
+  | where isnotempty(Category)
+  | where not(InitiatingProcessFileName in (pkg)) or Category in ("ld.so.preload change", "SSH authorized_keys change")
+  | project Timestamp, DeviceName, Category, Actor = InitiatingProcessFileName, Account = InitiatingProcessAccountName,
+      Detail = strcat(FolderPath, " <- ", InitiatingProcessCommandLine))
+  | summarize Events = count(), First = min(Timestamp), Last = max(Timestamp), Accounts = make_set(Account, 5), Devices = dcount(DeviceName),
+      DeviceNames = make_set(DeviceName, 5)
+      by Category, Actor, Detail = substring(Detail, 0, 300)
+  | join kind=leftouter (
+      DeviceProcessEvents
+      | where Timestamp between ({start} .. {end})
+      | where FolderPath startswith "/"
+      | summarize ActorFleetDevices = dcount(DeviceId) by Actor = InitiatingProcessFileName
+  ) on Actor
+  | project-away Actor1
+  | extend Rank = case(Category in ("Download piped to shell", "Base64 decoded into shell", "Reverse shell pattern", "ld.so.preload change", "History clearing"), 0,
+      Category == "Execution from temp path", 2, 1)
+  | order by Rank asc, Devices asc, Last desc
+  | project-away Rank
+  | take 200

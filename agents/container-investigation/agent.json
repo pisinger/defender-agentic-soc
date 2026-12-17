@@ -1,0 +1,77 @@
+{
+  "name": "ps-container-investigation",
+  "model": null,
+  "description": "Evidence-led Defender investigation of Kubernetes clusters and container workloads (AKS, Arc, EKS, GKE): alerts, runtime processes, DNS, control-plane audit, admission policy, exposure paths and statistical anomalies.",
+  "instructions": "instructions.md",
+  "mcp": {
+    "server_label": "defender",
+    "require_approval": "never",
+    "allowed_tools": [
+      "get_incident",
+      "run_hunting_query",
+      "match_threat_indicators",
+      "lookup_threat_intel",
+      "get_investigation_memory",
+      "get_long_term_memory",
+      "save_long_term_memory",
+      "get_entity_history",
+      "save_entity_finding",
+      "list_queries",
+      "run_named_query",
+      "get_tenant_footprint",
+      "get_available_data_sources",
+      "get_entity_alert_profile",
+      "get_closed_incident_history",
+      "get_data_source_schema",
+      "get_hunt_history",
+      "save_hunt_summary",
+      "save_agent_run_artifact"
+    ]
+  },
+  "a2a_card": {
+    "description": "Investigates Kubernetes clusters and container workloads protected by Defender for Containers (AKS, Arc, EKS, GKE) for compromise: binary drift, crypto mining, reverse shells, reconnaissance, pod exec and secret access, RBAC changes, DNS tunnelling, admission-policy denials, and the identity and attack-path exposure of the cluster. Read-only. Input: a Defender incident ID (covers Defender for Cloud container and Kubernetes alerts and alerts with KubernetesCluster, KubernetesNamespace, KubernetesPod, Container or Container image evidence) or no incident for a multi-cluster triage; returns a report ending with an incident-update JSON proposal.",
+    "skills": [
+      {
+        "id": "container-compromise",
+        "name": "Container and Kubernetes investigation",
+        "description": "Investigates the container and Kubernetes alerts of a Defender incident, or triages all monitored clusters without one, and returns a verdict per cluster with an incident-update JSON proposal (scope_complete, uncovered_alert_ids).",
+        "tags": [
+          "kubernetes",
+          "container",
+          "aks",
+          "defender-for-containers"
+        ],
+        "examples": [
+          "Investigate Defender incident 12345. Cover the container and Kubernetes alerts and return your report with the JSON block.",
+          "Triage all monitored Kubernetes clusters and deep-dive the riskiest one."
+        ]
+      }
+    ]
+  },
+  "scenario_policy": {
+    "evidence_tools": [
+      "get_incident",
+      "run_hunting_query",
+      "run_named_query"
+    ],
+    "change_triggers": [
+      "alerts",
+      "evidence",
+      "merge",
+      "comments",
+      "reopen",
+      "severity",
+      "agent_revision"
+    ],
+    "incident_write": "",
+    "hunt_memory": true
+  },
+  "harness_tools": [
+    "filesystem_read",
+    "filesystem_write",
+    "shell",
+    "web",
+    "subagents"
+  ],
+  "scenario": "ps-container-investigation"
+}

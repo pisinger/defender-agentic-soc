@@ -1,0 +1,89 @@
+id: data_departing_user_composite
+title: Users whose downloads, external sharing and external mail with attachments rise together
+description: Composite departing-user pattern per account. Counts SharePoint and OneDrive downloads, anonymous or external sharing
+  operations and outbound mail with attachments in the window, compares each with the user's own daily rate over the preceding
+  baseline_days, and returns users where at least min_signals of the three rose by factor or more. One signal alone is covered
+  by user_mass_file_activity and email_outbound_volume_spike; the combination is the lead. Role changes and projects also cause it.
+scenarios:
+- data
+- user
+- hunting
+entity_types:
+- user
+tables:
+- CloudAppEvents
+- EmailEvents
+default_hours: 168
+max_hours: 168
+params:
+  upns:
+    type: upn[]
+    required: false
+  baseline_days:
+    type: int
+    required: false
+    default: 21
+    min: 3
+    max: 23
+  factor:
+    type: int
+    required: false
+    default: 3
+    min: 2
+    max: 100
+  min_downloads:
+    type: int
+    required: false
+    default: 30
+    min: 1
+    max: 100000
+  min_shares:
+    type: int
+    required: false
+    default: 3
+    min: 1
+    max: 100000
+  min_mails:
+    type: int
+    required: false
+    default: 5
+    min: 1
+    max: 100000
+  min_signals:
+    type: int
+    required: false
+    default: 2
+    min: 1
+    max: 3
+kql: |-
+  let windowDays = todouble(({end} - {start}) / 1d);
+  let cloud = CloudAppEvents
+      | where Timestamp between (({start} - {baseline_days} * 1d) .. {end})
+      | where Application in ("Microsoft SharePoint Online", "Microsoft OneDrive for Business")
+      | where ActionType in ("FileDownloaded", "FileSyncDownloadedFull", "AnonymousLinkCreated", "AnonymousLinkUpdated", "SharingInvitationCreated",
+          "SharingSet", "AddedToSecureLink", "SecureLinkCreated")
+      | extend Upn = tolower(tostring(RawEventData.UserId)), Target = tostring(RawEventData.TargetUserOrGroupType)
+      | where ActionType startswith "File" or ActionType startswith "Anonymous" or Target =~ "Guest" or IsExternalUser == true
+          or ActionType in ("SharingInvitationCreated", "AddedToSecureLink", "SecureLinkCreated")
+      | where array_length({upns}) == 0 or Upn in~ ({upns})
+      | project Timestamp, ObjectId = AccountObjectId, Upn, Signal = iff(ActionType startswith "File", "downloads", "shares"),
+          Item = strcat(ActionType, "|", tostring(RawEventData.ObjectId), "|", tostring(RawEventData.TargetUserOrGroupName));
+  let mail = EmailEvents
+      | where Timestamp between (({start} - {baseline_days} * 1d) .. {end})
+      | where EmailDirection == "Outbound" and AttachmentCount > 0
+      | where array_length({upns}) == 0 or SenderFromAddress in~ ({upns})
+      | project Timestamp, ObjectId = SenderObjectId, Upn = tolower(SenderFromAddress), Signal = "mails", Item = NetworkMessageId;
+  union cloud, mail
+  | where isnotempty(ObjectId)
+  | summarize Window = dcountif(Item, Timestamp >= {start}), Baseline = dcountif(Item, Timestamp < {start}), Upn = take_any(Upn) by ObjectId, Signal
+  | extend Expected = round(todouble(Baseline) / {baseline_days} * windowDays, 1)
+  | extend Ratio = round(Window / max_of(Expected, 1.0), 1)
+  | extend MinCount = case(Signal == "downloads", {min_downloads}, Signal == "shares", {min_shares}, {min_mails})
+  | extend Spike = Window >= MinCount and Ratio >= {factor}
+  | summarize Upn = take_any(Upn), SignalsUp = countif(Spike), Spiking = make_set_if(Signal, Spike),
+      Detail = make_bag(bag_pack(Signal, bag_pack("window", Window, "expected", Expected, "ratio", Ratio))) by ObjectId
+  | where SignalsUp >= {min_signals}
+  | extend Downloads = coalesce(toint(Detail.downloads.window), 0), Shares = coalesce(toint(Detail.shares.window), 0),
+      MailsWithAttachments = coalesce(toint(Detail.mails.window), 0)
+  | order by SignalsUp desc, Downloads desc
+  | take 200

@@ -1,0 +1,42 @@
+id: inventory_data_sources_defender_state
+title: Defender Advanced Hunting snapshot tables with data (rows per table)
+description: 'Rows per Defender XDR snapshot table without a Timestamp column: Exposure Graph (nodes, edges), Defender Vulnerability
+  Management (software inventory, vulnerabilities, KBs, certificates, firmware, browser extensions) and baseline compliance,
+  plus ExposureRecommendations (bounded by ReportTime). Complements inventory_data_sources_defender so the schema cache and
+  agents also see these tables. A table missing from the result has no rows or is not licensed.'
+scenarios:
+- inventory
+- hunting
+entity_types:
+- data_source
+tables:
+- ExposureGraphNodes
+- ExposureGraphEdges
+- DeviceTvmSoftwareInventory
+- DeviceTvmSoftwareVulnerabilities
+- DeviceTvmSoftwareVulnerabilitiesKB
+- DeviceTvmSecureConfigurationAssessmentKB
+- DeviceTvmSoftwareEvidenceBeta
+- DeviceTvmCertificateInfo
+- DeviceTvmHardwareFirmware
+- DeviceTvmBrowserExtensions
+- DeviceTvmBrowserExtensionsKB
+- DeviceTvmInfoGatheringKB
+- DeviceBaselineComplianceProfiles
+- DeviceBaselineComplianceAssessmentKB
+- ExposureRecommendations
+default_hours: 168
+max_hours: 720
+footprint: data_source
+state_table: true
+params: {}
+kql: |-
+  union isfuzzy=true withsource=TableName
+      ExposureGraphNodes, ExposureGraphEdges, DeviceTvmSoftwareInventory, DeviceTvmSoftwareVulnerabilities, DeviceTvmSoftwareVulnerabilitiesKB, DeviceTvmSecureConfigurationAssessmentKB, DeviceTvmSoftwareEvidenceBeta, DeviceTvmCertificateInfo, DeviceTvmHardwareFirmware, DeviceTvmBrowserExtensions, DeviceTvmBrowserExtensionsKB, DeviceTvmInfoGatheringKB, DeviceBaselineComplianceProfiles, DeviceBaselineComplianceAssessmentKB
+  | summarize Events = count() by TableName
+  | union (ExposureRecommendations
+      | where ReportTime between ({start} .. {end})
+      | summarize Events = count() by TableName = "ExposureRecommendations")
+  | extend Category = "data_source", Name = TableName, Version = "defender", DeviceType = "rows (snapshot)", Detail = "snapshot table (no Timestamp)"
+  | project Category, Name, Version, DeviceType, Events, Detail
+  | sort by Events desc

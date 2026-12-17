@@ -1,0 +1,70 @@
+id: detection_noisy_rules
+title: Noisy detections ranked for tuning
+description: 'Per detection (alert title with numbers and account names normalized) and detection source: alerts, alerts
+  per day, active days, distinct evidence entities, the entity alerted most often and its share, and the share of alerts
+  that repeat an identical evidence set. High volume on few entities or identical evidence marks a tuning candidate, not
+  a false positive; join with get_closed_incident_history for analyst verdicts before proposing a change. Manual and hunt
+  alerts are excluded. Defender for Cloud sample alerts are excluded.'
+scenarios:
+- detection
+- hunting
+entity_types:
+- alert
+tables:
+- AlertInfo
+- AlertEvidence
+default_hours: 168
+max_hours: 720
+params:
+  min_alerts:
+    type: int
+    required: false
+    default: 5
+    min: 1
+    max: 100000
+  titles:
+    type: text[]
+    required: false
+kql: |-
+  let windowDays = max_of(1.0, ({end} - {start}) / 1d);
+  let alerts = AlertInfo
+      | where Timestamp between ({start} .. {end})
+      | where Title !startswith "[SAMPLE ALERT]"
+      | where DetectionSource != "Manual"
+      | where array_length({titles}) == 0 or Title has_any ({titles})
+      | summarize arg_min(Timestamp, Title, ServiceSource, DetectionSource, Severity) by AlertId
+      | extend Rule = replace_regex(replace_regex(Title, @"[^\s@]+@[^\s@]+", "<account>"), @"[0-9]+", "#");
+  let evidence = AlertEvidence
+      | where Timestamp between ({start} .. {end})
+      | join kind=leftsemi (alerts | project AlertId) on AlertId
+      | extend Entity = tolower(case(
+          EntityType in ("User", "Mailbox"), coalesce(AccountUpn, AccountObjectId, AccountSid, AccountName),
+          EntityType == "Machine", coalesce(DeviceName, DeviceId),
+          EntityType == "Ip", RemoteIP,
+          EntityType == "Url", RemoteUrl,
+          EntityType in ("File", "Process"), coalesce(SHA256, SHA1, FileName),
+          coalesce(AccountUpn, DeviceName, RemoteIP, RemoteUrl, SHA256, FileName, Application, ResourceID, CloudResource, OAuthApplicationId)))
+      | where isnotempty(Entity)
+      | summarize Entities = make_set(strcat(EntityType, ":", Entity), 64) by AlertId
+      | extend Fingerprint = hash_sha256(strcat_array(array_sort_asc(Entities), "|"));
+  let base = alerts
+      | join kind=leftouter evidence on AlertId;
+  let topEntity = base
+      | mv-expand Entity = Entities to typeof(string)
+      | where isnotempty(Entity)
+      | summarize EntityAlerts = dcount(AlertId), EntityDays = dcount(startofday(Timestamp)) by Rule, DetectionSource, Entity
+      | summarize DistinctEntities = dcount(Entity), arg_max(EntityAlerts, Entity, EntityDays) by Rule, DetectionSource
+      | project Rule, DetectionSource, DistinctEntities, TopEntity = substring(Entity, 0, 120), TopEntityAlerts = EntityAlerts, TopEntityDays = EntityDays;
+  base
+  | summarize Alerts = dcount(AlertId), ActiveDays = dcount(startofday(Timestamp)), WithEvidence = dcountif(AlertId, isnotempty(Fingerprint)),
+      EvidenceSets = dcountif(Fingerprint, isnotempty(Fingerprint)), ServiceSource = take_any(ServiceSource), Severities = make_set(Severity),
+      Titles = make_set(substring(Title, 0, 120), 3), First = min(Timestamp), Last = max(Timestamp) by Rule, DetectionSource
+  | where Alerts >= {min_alerts}
+  | join kind=leftouter topEntity on Rule, DetectionSource
+  | extend AlertsPerDay = round(Alerts / windowDays, 1), AlertsPerActiveDay = round(todouble(Alerts) / ActiveDays, 1),
+      RepeatedEvidencePct = iff(WithEvidence > 0, round(100.0 * (WithEvidence - EvidenceSets) / WithEvidence, 0), real(null)),
+      TopEntitySharePct = round(100.0 * coalesce(TopEntityAlerts, 0) / Alerts, 0)
+  | project Rule = substring(Rule, 0, 150), ServiceSource, DetectionSource, Alerts, AlertsPerDay, AlertsPerActiveDay, ActiveDays,
+      DistinctEntities, TopEntity, TopEntityAlerts, TopEntityDays, TopEntitySharePct, RepeatedEvidencePct, Severities, Titles, First, Last
+  | order by Alerts desc
+  | take 200

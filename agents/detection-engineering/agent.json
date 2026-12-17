@@ -1,0 +1,56 @@
+{
+  "name": "ps-detection-engineer",
+  "model": "gpt-6.1-sol",
+  "description": "Weekly read-only detection engineering review: finds noisy, silent and duplicate detections, MITRE ATT&CK coverage gaps relevant to the tenant, and alerts with poor evidence; proposes tuning and new custom detection drafts validated by bounded dry runs for human review. Never changes rules.",
+  "instructions": "instructions.md",
+  "mcp": {
+    "server_label": "defender",
+    "require_approval": "never",
+    "allowed_tools": [
+      "get_available_data_sources",
+      "get_data_source_schema",
+      "list_queries",
+      "run_named_query",
+      "run_hunting_query",
+      "get_closed_incident_history",
+      "get_alert_hotspots",
+      "get_ingestion_anomalies",
+      "get_tenant_footprint",
+      "get_long_term_memory",
+      "save_long_term_memory",
+      "save_agent_run_artifact"
+    ]
+  },
+  "extra_mcp": [
+    {
+      "server_label": "kql-search",
+      "server_url": "https://www.kqlsearch.com/mcp",
+      "require_approval": "never",
+      "allowed_tools": [
+        "search_kql_queries",
+        "get_kql_query",
+        "list_kql_metadata"
+      ]
+    }
+  ],
+  "scenario_policy": {
+    "evidence_tools": [
+      "run_named_query",
+      "run_hunting_query"
+    ],
+    "change_triggers": [
+      "agent_revision"
+    ],
+    "create_alerts": false,
+    "hunt_memory": false,
+    "hunt_followups": false
+  },
+  "harness_tools": [
+    "filesystem_read",
+    "filesystem_write",
+    "shell",
+    "web",
+    "subagents"
+  ],
+  "scenario": "ps-detection-engineer"
+}

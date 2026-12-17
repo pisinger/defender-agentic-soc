@@ -1,0 +1,71 @@
+id: ingestion_daily_tables
+title: Records per Defender table per day (ingestion history)
+description: 'Daily record counts per well-known Defender Advanced Hunting table for complete UTC days: the history the server
+  uses to detect ingestion spikes, drops and silent tables.'
+scenarios:
+- inventory
+entity_types:
+- data_source
+tables:
+- DeviceProcessEvents
+- DeviceNetworkEvents
+- DeviceFileEvents
+- DeviceRegistryEvents
+- DeviceLogonEvents
+- DeviceImageLoadEvents
+- DeviceEvents
+- DeviceInfo
+- DeviceNetworkInfo
+- DeviceFileCertificateInfo
+- EmailEvents
+- EmailAttachmentInfo
+- EmailUrlInfo
+- EmailPostDeliveryEvents
+- UrlClickEvents
+- IdentityLogonEvents
+- IdentityQueryEvents
+- IdentityDirectoryEvents
+- IdentityInfo
+- CloudAppEvents
+- AlertInfo
+- AlertEvidence
+- EntraIdSignInEvents
+- EntraIdSpnSignInEvents
+- BehaviorInfo
+- BehaviorEntities
+- GraphApiAuditEvents
+- MessageEvents
+- MessagePostDeliveryEvents
+- MessageUrlInfo
+- OAuthAppInfo
+- CampaignInfo
+- DataSecurityEvents
+- AgentsInfo
+- CloudAuditEvents
+- CloudProcessEvents
+- CloudKeyVaultEvents
+- CloudPolicyEnforcementEvents
+- DisruptionAndResponseEvents
+- FileMaliciousContentInfo
+- IdentityEvents
+- IdentityAccountInfo
+- CloudStorageAggregatedEvents
+- CloudDnsEvents
+- DeviceTvmSecureConfigurationAssessment
+- DeviceTvmInfoGathering
+- DeviceBaselineComplianceAssessment
+default_hours: 24
+max_hours: 360
+ingestion: table
+params: {}
+kql: |-
+  union isfuzzy=true withsource=TableName
+      DeviceProcessEvents, DeviceNetworkEvents, DeviceFileEvents, DeviceRegistryEvents, DeviceLogonEvents, DeviceImageLoadEvents, DeviceEvents,
+      DeviceInfo, DeviceNetworkInfo, DeviceFileCertificateInfo, EmailEvents, EmailAttachmentInfo, EmailUrlInfo, EmailPostDeliveryEvents, UrlClickEvents,
+      IdentityLogonEvents, IdentityQueryEvents, IdentityDirectoryEvents, IdentityInfo, CloudAppEvents, AlertInfo, AlertEvidence, EntraIdSignInEvents,
+      EntraIdSpnSignInEvents, BehaviorInfo, BehaviorEntities, GraphApiAuditEvents, MessageEvents, MessagePostDeliveryEvents, MessageUrlInfo, OAuthAppInfo,
+      CampaignInfo, DataSecurityEvents, AgentsInfo, CloudAuditEvents, CloudProcessEvents, CloudKeyVaultEvents, CloudPolicyEnforcementEvents,
+      DisruptionAndResponseEvents, FileMaliciousContentInfo,
+      IdentityEvents, IdentityAccountInfo, CloudStorageAggregatedEvents, CloudDnsEvents, DeviceTvmSecureConfigurationAssessment, DeviceTvmInfoGathering, DeviceBaselineComplianceAssessment
+  | where Timestamp between ({start} .. {end})
+  | summarize Records = count() by TableName, Day = startofday(Timestamp)

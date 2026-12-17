@@ -1,0 +1,28 @@
+id: inventory_cloud_resources
+title: Cloud, container, AI and DevOps resources (Exposure Graph)
+description: 'Exposure Graph nodes per resource type and environment (Azure, AWS, GCP, GitHub): compute, storage, databases,
+  key vaults, network, containers and Kubernetes, AI models and agents, MCP servers, CI/CD; cloud identities (service principals,
+  managed identities) separately. Findings are excluded. Counts only.'
+scenarios:
+- inventory
+- hunting
+entity_types:
+- cloud
+tables:
+- ExposureGraphNodes
+default_hours: 720
+max_hours: 720
+footprint: cloud_resource
+state_table: true
+params: {}
+kql: |-
+  ExposureGraphNodes
+  | where not(Categories has "finding")
+  | where Categories has_any ("environmentCloud", "environmentGitHub", "environmentSourceControlManagement", "container", "containers", "AI", "ci_cd_pipelines")
+  | extend Env = case(Categories has "environmentAzure", "Azure", Categories has "environmentAWS", "AWS", Categories has "environmentGCP", "GCP",
+      Categories has "environmentGitHub", "GitHub", Categories has "environmentSourceControlManagement", "SCM", "other")
+  | extend IsIdentity = Categories has_any ("identity", "identities")
+  | extend Kinds = set_difference(Categories, dynamic(["environmentAzure", "environmentCloud", "environmentAWS", "environmentGCP", "environmentGitHub", "environmentSourceControlManagement"]))
+  | summarize Devices = count(), Kinds = take_any(Kinds) by Category = iff(IsIdentity, "cloud_identity", "cloud_resource"), Name = NodeLabel, Version = Env, DeviceType = ""
+  | extend Detail = strcat_array(Kinds, ",")
+  | top 250 by Devices desc

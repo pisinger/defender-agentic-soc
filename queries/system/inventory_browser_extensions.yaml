@@ -1,0 +1,32 @@
+id: inventory_browser_extensions
+title: Browser extensions by risk, browser and spread
+description: 'Activated browser extensions from the TVM inventory on devices active in the window, per extension, browser
+  and risk level with device counts; high and critical risk first. Malicious or over-permissioned extensions steal
+  sessions and data, so a risky extension on few devices is a hunting lead. Counts only.'
+scenarios:
+- inventory
+- hunting
+- device
+entity_types:
+- device
+tables:
+- DeviceTvmBrowserExtensions
+- DeviceInfo
+default_hours: 168
+max_hours: 720
+footprint: browser_extension
+params: {}
+kql: |-
+  let active = DeviceInfo
+      | where Timestamp between ({start} .. {end})
+      | distinct DeviceId;
+  DeviceTvmBrowserExtensions
+  | where DeviceId in (active) and tobool(IsActivated)
+  | summarize Devices = dcount(DeviceId), Versions = dcount(ExtensionVersion)
+      by Category = "browser_extension", Name = strcat(ExtensionName, " (", ExtensionId, ")"), Version = BrowserName,
+      DeviceType = iff(isempty(ExtensionRisk), "Unknown", ExtensionRisk), Vendor = ExtensionVendor
+  | extend RiskRank = case(DeviceType == "Critical", 0, DeviceType == "High", 1, DeviceType == "Medium", 2, 3),
+      Detail = strcat("risk ", DeviceType, ", vendor ", iff(isempty(Vendor), "unknown", Vendor), ", versions ", Versions)
+  | sort by RiskRank asc, Devices desc
+  | take 200
+  | project Category, Name, Version, DeviceType, Devices, Detail

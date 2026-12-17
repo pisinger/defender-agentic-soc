@@ -1,0 +1,44 @@
+id: container_exposure_vulns
+title: Recommendations and registry image CVEs (Exposure Graph)
+description: 'Section Recommendations: MDC recommendations affecting the cluster, container images or registries (type|affected
+  count, affected resources). Section Registry: per container registry the images, images with CVEs, total CVEs and vulnerability
+  rate (pipe-delimited in Value). (EQC3, replaces EQ4, EQ6, EQ8)'
+scenarios:
+- container
+entity_types:
+- cloud
+tables:
+- ExposureGraphEdges
+default_hours: 24
+max_hours: 720
+state_table: true
+params:
+  clusters:
+    type: text[]
+    required: true
+kql: |-
+  let ClusterNames = {clusters};
+  let ImageCVEs = ExposureGraphEdges
+  | where EdgeLabel == "affecting" and SourceNodeLabel == "Cve" and TargetNodeLabel == "container-image"
+  | project CVE = SourceNodeName, ImageFullName = TargetNodeName;
+  let Recommendations = ExposureGraphEdges
+  | where EdgeLabel == "affecting"
+  | where SourceNodeLabel in ("mdcSecurityRecommendation", "mdcManagementRecommendation", "mdcAuditingRecommendation")
+  | where TargetNodeName in~ (ClusterNames) or TargetNodeLabel == "container-image" or TargetNodeLabel == "microsoft.containerregistry/registries"
+  | project RecommendationType = SourceNodeLabel, Recommendation = SourceNodeName, AffectedResource = TargetNodeName, ResourceType = TargetNodeLabel;
+  let RegistryImages = ExposureGraphEdges
+  | where EdgeLabel == "contains" and SourceNodeLabel == "microsoft.containerregistry/registries"
+  | project RegistryName = SourceNodeName, ImageName = TargetNodeName;
+  let RegistryStats = RegistryImages
+  | join kind=leftouter (ImageCVEs | summarize CVECount = count() by ImageFullName) on $left.ImageName == $right.ImageFullName
+  | summarize TotalImages = dcount(ImageName), ImagesWithCVEs = dcountif(ImageName, CVECount > 0),
+      TotalCVEs = sum(coalesce(CVECount, 0)) by RegistryName
+  | extend VulnerabilityRate = round(todouble(ImagesWithCVEs) / todouble(TotalImages) * 100, 1);
+  Recommendations
+  | summarize AffectedResources = make_set(AffectedResource, 10), AffectedCount = dcount(AffectedResource) by RecommendationType, Recommendation
+  | extend Section = "Recommendations"
+  | project Section, Key = Recommendation, Value = strcat(RecommendationType, "|", AffectedCount), Details = tostring(AffectedResources)
+  | union (RegistryStats | extend Section = "Registry", Key = RegistryName,
+      Value = strcat(TotalImages, "|", ImagesWithCVEs, "|", TotalCVEs, "|", VulnerabilityRate), Details = "")
+  | order by Section asc
+  | take 500

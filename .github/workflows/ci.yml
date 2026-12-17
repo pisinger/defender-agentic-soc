@@ -1,0 +1,124 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # Isolated fixture database for atomic reservation/migration regressions; no tenant access.
+    services:
+      postgres:
+        image: postgres:16.15
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: mcp/defender/requirements.txt
+
+      # Also provides the pinned PyYAML used by the catalog builder.
+      - name: Install Function dependencies
+        run: python -m pip install -r mcp/defender/requirements.txt
+
+      - name: Check Python and JSON syntax
+        shell: python
+        run: |
+          import ast, json, pathlib
+          py = [p for d in ("mcp", "functions", "infra", "tools") for p in pathlib.Path(d).rglob("*.py")]
+          for p in py:
+              ast.parse(p.read_text(encoding="utf-8"), filename=str(p))
+          js = list(pathlib.Path(".").rglob("*.json"))
+          for p in js:
+              json.loads(p.read_text(encoding="utf-8"))
+          print(f"Parsed {len(py)} Python and {len(js)} JSON files")
+
+      - name: Combine individual query files
+        run: python tools/build_query_catalog.py --output mcp/defender/queries/catalog.yaml
+
+      - name: Check MCP contracts and atomic write reservations
+        env:
+          MCP_TEST_POSTGRES_DSN: host=127.0.0.1 port=${{ job.services.postgres.ports[5432] }} dbname=postgres user=postgres
+        run: python tools/check_mcp_contracts.py
+
+      - name: Check dispatcher invocation contracts
+        run: python tools/check_dispatcher_invocation.py
+
+      - name: Render named hunting queries without tenant access
+        run: python tools/validate-queries.py --print > "$RUNNER_TEMP/rendered-named-queries.kql"
+
+      - name: Build Function deployment package
+        run: python tools/package_function.py --output "$RUNNER_TEMP/defender-function-package.zip"
+
+      - name: Upload Function deployment package artifact
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: defender-function-package
+          path: ${{ runner.temp }}/defender-function-package.zip
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Parse PowerShell scripts
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem -Path . -Recurse -Filter '*.ps1' | Where-Object { $_.FullName -notmatch '[/\\](\.git|\.venv)[/\\]' }
+          $failed = $false
+          foreach ($file in $files) {
+            $tokens = $null
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$tokens, [ref]$errors) > $null
+            if ($errors.Count) {
+              $failed = $true
+              Write-Output "Syntax errors in $($file.FullName)"
+              $errors | ForEach-Object { Write-Output $_.Message }
+            }
+          }
+          if ($failed) { exit 1 }
+          Write-Output "Parsed $($files.Count) PowerShell files"
+
+      - name: Check deployment runtime guard
+        shell: pwsh
+        run: ./tools/check_dispatcher_runtime.ps1
+
+      - name: Install pinned Bicep CLI
+        run: az bicep install --version v0.48.1
+
+      - name: Build main Bicep template
+        run: az bicep build --file infra/main.bicep --stdout > /dev/null
+
+      - name: Install pinned PSScriptAnalyzer
+        shell: pwsh
+        run: Install-Module -Name PSScriptAnalyzer -RequiredVersion 1.25.0 -Scope CurrentUser -Force
+
+      - name: Analyze PowerShell
+        shell: pwsh
+        run: |
+          $findings = @(Invoke-ScriptAnalyzer -Path . -Recurse -Severity Error,Warning)
+          if ($findings.Count) { $findings | Format-Table -AutoSize | Out-String | Write-Output }
+          if ($findings.Where({ $_.Severity -eq 'Error' }).Count) { exit 1 }
+

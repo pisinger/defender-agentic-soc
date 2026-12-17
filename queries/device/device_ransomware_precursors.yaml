@@ -1,0 +1,67 @@
+id: device_ransomware_precursors
+title: Ransomware precursors and mass extension-changing renames
+description: 'Recovery-inhibition commands (shadow copy deletion via vssadmin, wmic, PowerShell or diskshadow, backup catalog
+  deletion, bcdedit recovery changes, USN journal deletion, cipher wipe) plus 5-minute bursts where one process renames at
+  least min_renames files to a different extension. Either signal alone can be admin or backup activity; both on one device
+  close together is a strong lead.'
+scenarios:
+- device
+- hunting
+entity_types:
+- device
+tables:
+- DeviceProcessEvents
+- DeviceFileEvents
+default_hours: 168
+max_hours: 720
+params:
+  devices:
+    type: device[]
+    required: false
+  min_renames:
+    type: int
+    required: false
+    default: 100
+    min: 10
+    max: 10000
+kql: |-
+  let user_exts = dynamic(["doc", "docx", "docm", "xls", "xlsx", "xlsm", "ppt", "pptx", "pdf", "txt", "rtf", "csv", "odt", "ods", "jpg", "jpeg", "png",
+      "gif", "bmp", "tif", "mp3", "mp4", "mov", "avi", "zip", "7z", "rar", "bak", "sql", "mdb", "accdb", "pst", "vhd", "vhdx", "vmdk", "psd", "dwg", "json", "xml", "eml", "msg"]);
+  let commands = DeviceProcessEvents
+      | where Timestamp between ({start} .. {end})
+      | where array_length({devices}) == 0 or DeviceName has_any ({devices})
+      | extend Cmd = tolower(ProcessCommandLine)
+      | extend Signal = case(
+          FileName =~ "vssadmin.exe" and Cmd has "delete" and Cmd has "shadows", "Shadow copy deletion (vssadmin)",
+          FileName =~ "vssadmin.exe" and Cmd has "resize" and Cmd has "shadowstorage", "Shadow storage resize (vssadmin)",
+          FileName =~ "wmic.exe" and Cmd has "shadowcopy" and Cmd has "delete", "Shadow copy deletion (wmic)",
+          Cmd has "win32_shadowcopy" and Cmd has_any ("delete", "remove-", ".delete("), "Shadow copy deletion (PowerShell/WMI)",
+          FileName =~ "diskshadow.exe" and Cmd has "delete", "Shadow copy deletion (diskshadow)",
+          FileName =~ "wbadmin.exe" and Cmd has "delete" and Cmd has_any ("catalog", "systemstatebackup", "backup"), "Backup deletion (wbadmin)",
+          FileName =~ "bcdedit.exe" and Cmd has_any ("recoveryenabled no", "ignoreallfailures", "safeboot"), "Boot recovery tampering (bcdedit)",
+          FileName =~ "fsutil.exe" and Cmd has "usn" and Cmd has "deletejournal", "USN journal deletion",
+          FileName =~ "cipher.exe" and Cmd has "/w", "Free-space wipe (cipher)",
+          "")
+      | where isnotempty(Signal)
+      | summarize Events = count(), First = min(Timestamp), Last = max(Timestamp), Accounts = make_set(AccountName, 5),
+          Actors = make_set(InitiatingProcessFileName, 5), Samples = make_set(substring(ProcessCommandLine, 0, 250), 3)
+          by DeviceName, Signal;
+  let renames = DeviceFileEvents
+      | where Timestamp between ({start} .. {end})
+      | where array_length({devices}) == 0 or DeviceName has_any ({devices})
+      | where ActionType == "FileRenamed" and isnotempty(PreviousFileName)
+      | extend NewExt = tolower(extract(@"\.([^.\\/]{{1,15}})$", 1, FileName)), OldExt = tolower(extract(@"\.([^.\\/]{{1,15}})$", 1, PreviousFileName))
+      | where NewExt != OldExt and OldExt in (user_exts) and not(NewExt in (user_exts))
+      | summarize Renamed = count(), Folders = dcount(FolderPath), NewExts = make_set(NewExt, 5), OldExts = make_set(OldExt, 5),
+          Accounts = make_set(InitiatingProcessAccountName, 5), Samples = make_set(strcat(PreviousFileName, " -> ", FileName), 3)
+          by DeviceName, Actor = InitiatingProcessFileName, Bin = bin(Timestamp, 5m)
+      | where Renamed >= {min_renames}
+      | summarize Events = sum(Renamed), Bursts = count(), First = min(Bin), Last = max(Bin) + 5m, Accounts = make_set(Accounts, 5),
+          Actors = make_set(Actor, 5), Samples = make_set(Samples, 3), NewExts = make_set(NewExts, 5), MaxFoldersPerBurst = max(Folders)
+          by DeviceName, Signal = "Mass extension-changing renames";
+  union commands, renames
+  | join kind=leftouter (union (commands | project DeviceName, Signal), (renames | project DeviceName, Signal)
+      | summarize SignalTypesOnDevice = dcount(Signal) by DeviceName) on DeviceName
+  | project-away DeviceName1
+  | order by SignalTypesOnDevice desc, Last desc
+  | take 200

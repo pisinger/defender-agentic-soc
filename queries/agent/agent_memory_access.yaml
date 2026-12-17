@@ -1,0 +1,56 @@
+id: agent_memory_access
+title: AI agent memory reads and writes
+description: Per agent, calls to tools whose names point to persistent memory (memory, remember, recall), split into writes and
+  reads, with the number of other agents that read the same memory tools and whether the agent is a new writer against a
+  preceding baseline. Shared memory written by one agent and read by others is a memory-poisoning path. Adapted from
+  queries/foundry-agent-hunting.md Q17.
+scenarios:
+- agent
+- hunting
+entity_types:
+- agent
+tables:
+- CloudAppEvents
+default_hours: 168
+max_hours: 720
+params:
+  agents:
+    type: agent[]
+    required: false
+  baseline_days:
+    type: int
+    required: false
+    default: 14
+    min: 1
+    max: 23
+kql: |-
+  let verbs = @"(save|add|write|update|upsert|store|set|put|create|delete|remove|forget|remember|get|read|list|search|query|recall|fetch|load|retrieve)";
+  let mem = CloudAppEvents
+      | where Timestamp between (({start} - {baseline_days} * 1d) .. {end})
+      | where ActionType startswith "ExecuteTool"
+      | where RawEventData has_any ("memory", "memories", "remember", "recall")
+      | extend R = parse_json(RawEventData)
+      | extend Agent = tostring(R.AgentName), AgentId = tostring(R.AgentId), Tool = tostring(R.ToolName)
+      | where Tool matches regex @"(?i)(memory|memories|remember|recall)"
+      | extend Op = case(Tool matches regex @"(?i)(^|[._-])(save|add|write|update|upsert|store|set|put|create|delete|remove|forget|remember)([_-]|$)", "write",
+          Tool matches regex @"(?i)(^|[._-])(get|read|list|search|query|recall|fetch|load|retrieve)([_-]|$)", "read", "other")
+      | extend Family = replace_regex(tolower(Tool), strcat(@"(^|[._-])", verbs, @"([_-]|$)"), @"\1");
+  let priorWriters = mem | where Timestamp < {start} and Op == "write" | distinct Agent | extend KnownWriter = true;
+  let readers = mem | where Timestamp >= {start} and Op == "read" | distinct Family, Reader = Agent;
+  let scoped = mem
+      | where Timestamp >= {start}
+      | where array_length({agents}) == 0 or Agent in~ ({agents}) or AgentId in ({agents});
+  let otherReaders = scoped
+      | where Op == "write"
+      | distinct Agent, Family
+      | join kind=inner readers on Family
+      | where Reader != Agent
+      | summarize OtherReaders = make_set(Reader, 20) by Agent;
+  scoped
+  | summarize Writes = countif(Op == "write"), Reads = countif(Op == "read"), Other = countif(Op == "other"),
+      Tools = make_set(Tool, 10), First = min(Timestamp), Last = max(Timestamp) by Agent
+  | join kind=leftouter otherReaders on Agent
+  | join kind=leftouter priorWriters on Agent
+  | extend NewWriter = Writes > 0 and isempty(KnownWriter), OtherReaderCount = array_length(OtherReaders)
+  | project Agent, Writes, Reads, Other, NewWriter, OtherReaderCount, OtherReaders, Tools, First, Last
+  | order by NewWriter desc, OtherReaderCount desc, Writes desc

@@ -1,0 +1,55 @@
+id: email_delivered_threats_policy_overrides
+title: Threat mail that reached mailboxes and the policy overrides that let it through
+description: Inbound mail with a threat verdict (now or at delivery) that was delivered or junked, plus mail allowed by an
+  organization or user override despite failing DMARC or composite authentication, grouped by override source (Tenant
+  Allow/Block List, safe senders, transport rule, connector, advanced delivery). Rows still in the inbox and overrides that
+  bypass a threat are the leads; phishing simulation and SecOps advanced delivery are labelled, not dropped.
+scenarios:
+- email
+- hunting
+entity_types:
+- user
+- domain
+tables:
+- EmailEvents
+default_hours: 168
+max_hours: 720
+params:
+  upns:
+    type: upn[]
+    required: false
+  domains:
+    type: domain[]
+    required: false
+kql: |-
+  EmailEvents
+  | where Timestamp between ({start} .. {end})
+  | where EmailDirection == "Inbound"
+  | where array_length({upns}) == 0 or RecipientEmailAddress in~ ({upns})
+  | where array_length({domains}) == 0 or SenderFromDomain in~ ({domains}) or SenderMailFromDomain in~ ({domains})
+  | extend Auth = parse_json(AuthenticationDetails)
+  | extend AuthFail = tostring(Auth.DMARC) =~ "fail" or tostring(Auth.CompAuth) =~ "fail"
+  | extend Threat = coalesce(ThreatTypes, OriginalThreatTypes),
+      OrgAllow = OrgLevelAction =~ "Allow", UserAllow = UserLevelAction =~ "Allow"
+  | where (isnotempty(Threat) and DeliveryAction in ("Delivered", "Junked"))
+      or ((OrgAllow or UserAllow) and (isnotempty(Threat) or AuthFail))
+  | extend OverrideSource = case(
+      OrgLevelPolicy has_any ("Phishing simulation", "SecOps"), strcat("AdvancedDelivery: ", OrgLevelPolicy),
+      OrgAllow, strcat("Org allow: ", OrgLevelPolicy),
+      UserAllow, strcat("User allow: ", UserLevelPolicy),
+      isnotempty(ExchangeTransportRule), "Transport rule",
+      isnotempty(Connectors), "Connector",
+      "No override (filter verdict)")
+  | extend StillInMailbox = LatestDeliveryLocation has_any ("Inbox", "Junk", "Other")
+  | summarize Messages = dcount(NetworkMessageId), Recipients = dcount(RecipientEmailAddress),
+      StillInMailbox = dcountif(NetworkMessageId, StillInMailbox), AuthFailures = countif(AuthFail),
+      Threats = make_set_if(Threat, isnotempty(Threat), 5), DetectionMethods = make_set(substring(coalesce(DetectionMethods, OriginalDetectionMethods), 0, 200), 5),
+      Policies = make_set(strcat(OrgLevelPolicy, "|", UserLevelPolicy, "|", ExchangeTransportRule), 5),
+      LatestLocations = make_set(LatestDeliveryLocation, 5), SampleRecipients = make_set(RecipientEmailAddress, 5),
+      SampleSubjects = make_set(substring(Subject, 0, 120), 3), FirstContact = countif(IsFirstContact),
+      First = min(Timestamp), Last = max(Timestamp)
+      by OverrideSource, SenderFromDomain, SenderFromAddress
+  | extend Score = iff(OverrideSource !startswith "No override" and OverrideSource !startswith "AdvancedDelivery", 3, 0)
+      + iff(StillInMailbox > 0, 2, 0) + iff(array_length(Threats) > 0, 1, 0) + iff(AuthFailures > 0, 1, 0)
+  | order by Score desc, Recipients desc
+  | take 200

@@ -1,0 +1,43 @@
+{
+  "name": "ps-exposure-prioritizer",
+  "model": "gpt-6.1-sol",
+  "description": "Daily read-only ranking of devices, identities and applications by blast radius combined with current weaknesses and activity (exploitable CVEs, privileged-group changes, risky apps, active alerts), producing a prioritised worklist. No alerts or tenant changes.",
+  "instructions": "instructions.md",
+  "mcp": {
+    "server_label": "defender",
+    "require_approval": "never",
+    "allowed_tools": [
+      "get_available_data_sources",
+      "get_data_source_schema",
+      "list_queries",
+      "run_named_query",
+      "get_tenant_footprint",
+      "get_exploitable_cve_devices",
+      "get_tenant_software",
+      "get_alert_hotspots",
+      "get_entity_alert_profile",
+      "get_entity_history",
+      "get_long_term_memory",
+      "save_agent_run_artifact"
+    ]
+  },
+  "scenario_policy": {
+    "evidence_tools": [
+      "run_named_query"
+    ],
+    "change_triggers": [
+      "agent_revision"
+    ],
+    "create_alerts": false,
+    "hunt_memory": false,
+    "hunt_followups": false
+  },
+  "harness_tools": [
+    "filesystem_read",
+    "filesystem_write",
+    "shell",
+    "web",
+    "subagents"
+  ],
+  "scenario": "ps-exposure-prioritizer"
+}

@@ -1,0 +1,75 @@
+{
+  "name": "ps-user-investigation",
+  "model": null,
+  "description": "Evidence-led Defender investigation of the user accounts in an incident: sign-ins, identity and cloud-app activity, account compromise.",
+  "instructions": "instructions.md",
+  "mcp": {
+    "server_label": "defender",
+    "require_approval": "never",
+    "allowed_tools": [
+      "get_incident",
+      "run_hunting_query",
+      "match_threat_indicators",
+      "lookup_threat_intel",
+      "get_investigation_memory",
+      "get_long_term_memory",
+      "save_long_term_memory",
+      "get_entity_history",
+      "save_entity_finding",
+      "list_queries",
+      "run_named_query",
+      "get_tenant_footprint",
+      "get_available_data_sources",
+      "get_entity_alert_profile",
+      "get_data_source_schema",
+      "get_hunt_history",
+      "save_hunt_summary",
+      "investigate_email",
+      "save_agent_run_artifact"
+    ]
+  },
+  "scenario_policy": {
+    "evidence_tools": [
+      "get_incident",
+      "run_hunting_query",
+      "run_named_query"
+    ],
+    "change_triggers": [
+      "alerts",
+      "evidence",
+      "merge",
+      "comments",
+      "reopen",
+      "severity",
+      "agent_revision"
+    ],
+    "incident_write": "",
+    "hunt_memory": true
+  },
+  "a2a_card": {
+    "description": "Investigates the user accounts in a Defender XDR incident for compromise or misuse: sign-ins, identity and cloud-app activity, inbox rules, OAuth consent, MFA changes. Read-only. Input: a Defender incident ID; returns a report ending with an incident-update JSON proposal.",
+    "skills": [
+      {
+        "id": "identity-compromise",
+        "name": "User account compromise investigation",
+        "description": "Investigates identity, sign-in and cloud-app alerts of a Defender incident and returns a verdict per account with an incident-update JSON proposal (scope_complete, uncovered_alert_ids).",
+        "tags": [
+          "identity",
+          "entra",
+          "account-compromise"
+        ],
+        "examples": [
+          "Investigate Defender incident 12345. Cover the identity and cloud-app alerts and return your report with the JSON block."
+        ]
+      }
+    ]
+  },
+  "harness_tools": [
+    "filesystem_read",
+    "filesystem_write",
+    "shell",
+    "web",
+    "subagents"
+  ],
+  "scenario": "ps-user-investigation"
+}

@@ -1,0 +1,65 @@
+id: exposure_critical_assets_internet
+title: Critical assets exposed to the internet, newly exposed first
+description: Assets that are critical in the Exposure Graph (devices, VMs, cloud resources) with an internet exposure signal
+  (exposedToInternet, a public IP, inbound routes from IP address nodes, or Defender marking the device internet-facing).
+  NewlyExposed means the device was internet-facing in the window but not in the preceding baseline. Review newly exposed
+  critical assets first.
+scenarios:
+- exposure
+- hunting
+- device
+entity_types:
+- device
+- cloud
+tables:
+- ExposureGraphNodes
+- ExposureGraphEdges
+- DeviceInfo
+default_hours: 168
+max_hours: 720
+params:
+  max_criticality:
+    type: int
+    required: false
+    default: 1
+    min: 0
+    max: 3
+  baseline_days:
+    type: int
+    required: false
+    default: 14
+    min: 1
+    max: 23
+kql: |-
+  let MaxCrit = {max_criticality};
+  let Critical = ExposureGraphNodes
+      | extend CritLevel = toint(NodeProperties.rawData.criticalityLevel.criticalityLevel)
+      | where CritLevel <= MaxCrit
+      | where not(NodeLabel in ("user", "group", "serviceprincipal", "managedidentity"))
+      | extend Rules = tostring(NodeProperties.rawData.criticalityLevel.ruleNames), GraphInternet = tobool(NodeProperties.rawData.exposedToInternet),
+          GraphPublicIP = tostring(NodeProperties.rawData.publicIP), DeviceKey = tolower(tostring(split(NodeName, ".")[0]))
+      | project NodeId, NodeName, NodeLabel, CritLevel, Rules, GraphInternet, GraphPublicIP, DeviceKey;
+  let InboundRoutes = ExposureGraphEdges
+      | where EdgeLabel == "routes traffic to" and SourceNodeLabel == "IP address"
+      | where TargetNodeId in ((Critical | project NodeId))
+      | summarize InboundIpRoutes = dcount(SourceNodeId) by NodeId = TargetNodeId;
+  let Facing = DeviceInfo
+      | where Timestamp between (({start} - {baseline_days} * 1d) .. {end})
+      | where IsInternetFacing == true
+      | extend DeviceKey = tolower(tostring(split(DeviceName, ".")[0]))
+      | summarize BaselineFacing = countif(Timestamp < {start}), WindowFacing = countif(Timestamp >= {start}),
+          FirstFacingInWindow = minif(Timestamp, Timestamp >= {start}), DevicePublicIP = take_anyif(PublicIP, Timestamp >= {start}),
+          ExposureLevel = take_any(ExposureLevel) by DeviceKey;
+  Critical
+  | join kind=leftouter InboundRoutes on NodeId
+  | join kind=leftouter Facing on DeviceKey
+  | extend InternetFacing = coalesce(WindowFacing, 0) > 0, NewlyExposed = coalesce(WindowFacing, 0) > 0 and coalesce(BaselineFacing, 0) == 0
+  | where GraphInternet == true or isnotempty(GraphPublicIP) or coalesce(InboundIpRoutes, 0) > 0 or InternetFacing
+  | extend PriorityScore = iff(NewlyExposed, 50, 0) + iff(InternetFacing, 25, 0) + iff(GraphInternet == true, 25, 0)
+      + iff(isnotempty(GraphPublicIP) or isnotempty(DevicePublicIP), 15, 0) + min_of(coalesce(InboundIpRoutes, 0) * 5, 25) + (3 - CritLevel) * 15
+  | project AssetName = substring(NodeName, 0, 150), AssetType = NodeLabel, CritLevel, CritRules = substring(Rules, 0, 200), PriorityScore,
+      NewlyExposed, InternetFacing, FirstFacingInWindow, GraphInternet, PublicIP = coalesce(DevicePublicIP, GraphPublicIP), InboundIpRoutes,
+      ExposureLevel
+  | summarize arg_max(PriorityScore, *) by AssetName, AssetType
+  | order by PriorityScore desc
+  | take 200

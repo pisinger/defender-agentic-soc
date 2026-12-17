@@ -1,0 +1,57 @@
+id: device_rare_outbound_script_hosts
+title: New and rare public destinations of script hosts, LOLBins and Office
+description: 'Successful public connections initiated by script hosts, LOLBins and Office applications to destinations (URL host,
+  or IP when no URL) that no device contacted with these processes in the preceding baseline_days and that at most max_devices
+  devices reached in the window. Possible download or C2 channels; confirm with the process command line and the destination
+  reputation.'
+scenarios:
+- device
+- hunting
+entity_types:
+- device
+- ip
+- domain
+tables:
+- DeviceNetworkEvents
+default_hours: 24
+max_hours: 168
+params:
+  devices:
+    type: device[]
+    required: false
+  baseline_days:
+    type: int
+    required: false
+    default: 14
+    min: 1
+    max: 23
+  max_devices:
+    type: int
+    required: false
+    default: 3
+    min: 1
+    max: 50
+kql: |-
+  let procs = dynamic(["powershell.exe", "pwsh.exe", "powershell_ise.exe", "wscript.exe", "cscript.exe", "mshta.exe", "rundll32.exe", "regsvr32.exe",
+      "certutil.exe", "bitsadmin.exe", "msbuild.exe", "installutil.exe", "cmstp.exe", "wmic.exe", "msxsl.exe", "hh.exe", "regasm.exe", "regsvcs.exe",
+      "cmd.exe", "msiexec.exe", "winword.exe", "excel.exe", "powerpnt.exe", "onenote.exe", "mspub.exe", "msaccess.exe", "eqnedt32.exe",
+      "python.exe", "pythonw.exe", "node.exe", "java.exe", "javaw.exe", "curl.exe", "wget.exe"]);
+  let conns = (t0: datetime, t1: datetime) {{
+      DeviceNetworkEvents
+      | where Timestamp between (t0 .. t1)
+      | where ActionType == "ConnectionSuccess" and RemoteIPType == "Public"
+      | where InitiatingProcessFileName in~ (procs)
+      | extend Destination = tolower(iff(isnotempty(RemoteUrl), tostring(coalesce(parse_url(RemoteUrl).Host, RemoteUrl)), RemoteIP))
+      | extend Destination = iff(isempty(Destination), RemoteUrl, Destination)
+  }};
+  let baseline = conns({start} - {baseline_days} * 1d, {start}) | summarize by Destination;
+  conns({start}, {end})
+  | join kind=leftanti baseline on Destination
+  | summarize Connections = count(), FleetDevices = dcount(DeviceId), DeviceNames = make_set(DeviceName, 5), Processes = make_set(tolower(InitiatingProcessFileName), 5),
+      RemoteIPs = make_set(RemoteIP, 5), Ports = make_set(RemotePort, 5), Accounts = make_set(InitiatingProcessAccountName, 5),
+      SampleCommands = make_set(substring(InitiatingProcessCommandLine, 0, 250), 3), First = min(Timestamp), Last = max(Timestamp)
+      by Destination
+  | where FleetDevices <= {max_devices}
+  | where array_length({devices}) == 0 or DeviceNames has_any ({devices})
+  | order by FleetDevices asc, First desc
+  | take 200

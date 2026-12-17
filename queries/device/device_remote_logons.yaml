@@ -1,0 +1,25 @@
+id: device_remote_logons
+title: Remote and network logons on devices
+description: RemoteInteractive and Network logons on the devices per account, source IP and source device, with success/failure
+  counts.
+scenarios:
+- device
+- incident
+entity_types:
+- device
+tables:
+- DeviceLogonEvents
+default_hours: 72
+max_hours: 336
+params:
+  device_names:
+    type: device[]
+    required: true
+kql: |-
+  DeviceLogonEvents
+  | where Timestamp between ({start} .. {end})
+  | where DeviceName has_any ({device_names})
+  | where LogonType in ("RemoteInteractive", "Network")
+  | summarize Success = countif(ActionType == "LogonSuccess"), Failed = countif(ActionType == "LogonFailed"), First = min(Timestamp), Last = max(Timestamp)
+      by DeviceName, AccountDomain, AccountName, LogonType, RemoteIP, RemoteDeviceName
+  | top 40 by Success + Failed

@@ -1,0 +1,33 @@
+{
+  "name": "ps-defender-admin-auditor",
+  "model": null,
+  "description": "Autonomously reviews Microsoft Defender settings, policy, detection, and access changes that could weaken protection or visibility. Incident lifecycle handling is out of scope. Read-only; reports evidence and coverage gaps for analyst review.",
+  "instructions": "instructions.md",
+  "mcp": {
+    "server_label": "defender",
+    "require_approval": "never",
+    "allowed_tools": [
+      "get_available_data_sources",
+      "get_data_source_schema",
+      "list_queries",
+      "run_named_query",
+      "save_agent_run_artifact"
+    ]
+  },
+  "scenario_policy": {
+    "evidence_tools": [
+      "run_named_query"
+    ],
+    "change_triggers": [
+      "agent_revision"
+    ]
+  },
+  "harness_tools": [
+    "filesystem_read",
+    "filesystem_write",
+    "shell",
+    "web",
+    "subagents"
+  ],
+  "scenario": "ps-defender-admin-auditor"
+}

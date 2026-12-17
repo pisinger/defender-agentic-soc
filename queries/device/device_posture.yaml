@@ -1,0 +1,97 @@
+id: device_posture
+title: Device security posture score (Defender Vulnerability Management)
+description: 'Per device: impact-weighted secure-configuration score 0-100 (passed impact / applicable impact over the latest
+  assessment of each configuration) with rating strong (>=80) / fair (60-79) / weak (<60) / unknown, applicable and failed
+  configuration counts, failed high-impact (>=8) count, top 5 failed controls by impact (name, category, impact), tamper protection
+  and real-time protection (from their secure-configuration checks: on / off / unknown), antivirus mode (DeviceTvmInfoGathering
+  AvMode: 0 active, 1 passive, 2 disabled, 3 other, 4 EDR block) and signature currency, sensor health, onboarding, exposure
+  level, internet-facing, critical / high / exploitable CVE counts with max CVSS, and unhealthy Defender for Cloud recommendations
+  for Azure VMs (ExposureRecommendations by MDE device ID: total, high/critical, package vulnerability findings, top 5 misconfiguration
+  titles; 0 for non-Azure devices). Devices must appear in DeviceInfo in the window.'
+scenarios:
+- device
+- incident
+entity_types:
+- device
+tables:
+- DeviceInfo
+- DeviceTvmSecureConfigurationAssessment
+- DeviceTvmSecureConfigurationAssessmentKB
+- DeviceTvmInfoGathering
+- DeviceTvmSoftwareVulnerabilities
+- DeviceTvmSoftwareVulnerabilitiesKB
+- ExposureRecommendations
+default_hours: 720
+max_hours: 720
+params:
+  device_names:
+    type: device[]
+    required: true
+kql: |-
+  let Devs = {device_names};
+  let Info = materialize(DeviceInfo
+      | where Timestamp between ({start} .. {end})
+      | where DeviceName has_any (Devs)
+      | where DeviceName in~ (Devs) or tostring(split(DeviceName, ".")[0]) in~ (Devs)
+      | summarize arg_max(Timestamp, DeviceName, OSPlatform, SensorHealthState, OnboardingStatus, ExposureLevel, IsInternetFacing) by DeviceId);
+  let Ids = Info | project DeviceId;
+  let Cfg = materialize(DeviceTvmSecureConfigurationAssessment
+      | where Timestamp between ({start} .. {end})
+      | where DeviceId in (Ids)
+      | summarize arg_max(Timestamp, ConfigurationCategory, ConfigurationImpact, IsCompliant, IsApplicable) by DeviceId, ConfigurationId
+      | where IsApplicable == 1
+      | join kind=leftouter (DeviceTvmSecureConfigurationAssessmentKB | project ConfigurationId, ConfigurationName) on ConfigurationId);
+  let Score = Cfg
+      | summarize LastAssessed = max(Timestamp), ApplicableConfigs = count(), FailedConfigs = countif(IsCompliant == 0),
+          FailedHighImpact = countif(IsCompliant == 0 and ConfigurationImpact >= 8), TotalImpact = sum(ConfigurationImpact),
+          PassedImpact = sumif(ConfigurationImpact, IsCompliant == 1),
+          TamperOn = countif(ConfigurationId in ("scid-2003", "scid-5092") and IsCompliant == 1), TamperOff = countif(ConfigurationId in ("scid-2003", "scid-5092") and IsCompliant == 0),
+          RtpOn = countif(ConfigurationId in ("scid-2012", "scid-6090", "scid-5090") and IsCompliant == 1), RtpOff = countif(ConfigurationId in ("scid-2012", "scid-6090", "scid-5090") and IsCompliant == 0)
+          by DeviceId;
+  let Gaps = Cfg
+      | where IsCompliant == 0
+      | sort by DeviceId asc, ConfigurationImpact desc
+      | extend Rn = row_number(1, prev(DeviceId) != DeviceId)
+      | where Rn <= 5
+      | summarize TopGaps = make_list(strcat(coalesce(ConfigurationName, ConfigurationId), " (", ConfigurationCategory, ", impact ", ConfigurationImpact, ")"), 5) by DeviceId;
+  let Av = DeviceTvmInfoGathering
+      | where Timestamp between ({start} .. {end})
+      | where DeviceId in (Ids)
+      | summarize arg_max(Timestamp, AdditionalFields) by DeviceId
+      | extend AvModeCode = tostring(AdditionalFields.AvMode), AvSignatureUpToDate = tostring(AdditionalFields.AvIsSignatureUptoDate)
+      | extend AvMode = case(AvModeCode == "0", "active", AvModeCode == "1", "passive", AvModeCode == "2", "disabled", AvModeCode == "3", "other",
+          AvModeCode == "4", "EDR block", isempty(AvModeCode), "unknown", strcat("code ", AvModeCode))
+      | project DeviceId, AvMode, AvSignatureUpToDate;
+  let Vulns = DeviceTvmSoftwareVulnerabilities
+      | where DeviceId in (Ids)
+      | join kind=leftouter (DeviceTvmSoftwareVulnerabilitiesKB | project CveId, IsExploitAvailable, CvssScore) on CveId
+      | summarize CriticalCves = dcountif(CveId, VulnerabilitySeverityLevel == "Critical"), HighCves = dcountif(CveId, VulnerabilitySeverityLevel == "High"),
+          ExploitableCves = dcountif(CveId, IsExploitAvailable == 1), MaxCvss = max(CvssScore) by DeviceId;
+  let Mdc = ExposureRecommendations
+      | extend Timestamp = ReportTime
+      | where Timestamp between ({start} .. {end})
+      | where Identifiers has "SenseDeviceId"
+      | mv-expand I = Identifiers
+      | where tostring(I.type) == "SenseDeviceId"
+      | extend DeviceId = tostring(I.id)
+      | where DeviceId in (Ids)
+      | summarize arg_max(Timestamp, StatusCode, Severity, Title, FindingType) by DeviceId, AssessmentKey
+      | where StatusCode == "Unhealthy"
+      | summarize MdcUnhealthy = count(), MdcHighOrCritical = countif(Severity in ("High", "Critical")), MdcVulnFindings = countif(FindingType == "Vulnerabilities"),
+          MdcTopFindings = make_set_if(Title, FindingType != "Vulnerabilities", 5) by DeviceId;
+  Info
+  | join kind=leftouter Score on DeviceId
+  | join kind=leftouter Gaps on DeviceId
+  | join kind=leftouter Av on DeviceId
+  | join kind=leftouter Vulns on DeviceId
+  | join kind=leftouter Mdc on DeviceId
+  | extend PostureScore = iff(TotalImpact > 0, toint(round(100.0 * PassedImpact / TotalImpact)), int(null))
+  | extend Rating = case(isnull(PostureScore), "unknown", PostureScore >= 80, "strong", PostureScore >= 60, "fair", "weak"),
+      TamperProtection = case(TamperOff > 0, "off", TamperOn > 0, "on", "unknown"),
+      RealTimeProtection = case(RtpOff > 0, "off", RtpOn > 0, "on", "unknown"),
+      AvMode = coalesce(AvMode, "unknown")
+  | project DeviceName, DeviceId, OSPlatform, PostureScore, Rating, ApplicableConfigs, FailedConfigs, FailedHighImpact, TopGaps,
+      TamperProtection, RealTimeProtection, AvMode, AvSignatureUpToDate, SensorHealthState, OnboardingStatus, ExposureLevel, IsInternetFacing,
+      CriticalCves = coalesce(CriticalCves, 0), HighCves = coalesce(HighCves, 0), ExploitableCves = coalesce(ExploitableCves, 0), MaxCvss,
+      MdcUnhealthy = coalesce(MdcUnhealthy, 0), MdcHighOrCritical = coalesce(MdcHighOrCritical, 0), MdcVulnFindings = coalesce(MdcVulnFindings, 0), MdcTopFindings, LastAssessed
+  | take 50

@@ -1,0 +1,204 @@
+{
+  "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {},
+  "triggers": {
+    "manual": {
+      "type": "Request",
+      "kind": "Http",
+      "inputs": {
+        "method": "POST",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "incidentId": {
+              "type": "string"
+            },
+            "agent": {
+              "type": "string",
+              "description": "Optional: Foundry agent to run (for example ps-incident-orchestrator, ps-phishing-triage). Default: the run workflow's agentName."
+            }
+          }
+        }
+      }
+    }
+  },
+  "actions": {
+    "Incident_id": {
+      "type": "Compose",
+      "runAfter": {},
+      "inputs": "@string(coalesce(triggerOutputs()?['headers']?['incidentId'], triggerOutputs()?['queries']?['incidentId'], triggerBody()?['incidentId'], ''))"
+    },
+    "Validate_incident_id": {
+      "type": "If",
+      "runAfter": {
+        "Incident_id": [
+          "Succeeded"
+        ]
+      },
+      "expression": {
+        "and": [
+          {
+            "equals": [
+              "@isInt(outputs('Incident_id'))",
+              true
+            ]
+          },
+          {
+            "equals": [
+              "@startsWith(outputs('Incident_id'), '-')",
+              false
+            ]
+          },
+          {
+            "equals": [
+              "@startsWith(outputs('Incident_id'), '+')",
+              false
+            ]
+          },
+          {
+            "equals": [
+              "@equals(outputs('Incident_id'), trim(outputs('Incident_id')))",
+              true
+            ]
+          },
+          {
+            "lessOrEquals": [
+              "@length(outputs('Incident_id'))",
+              12
+            ]
+          }
+        ]
+      },
+      "actions": {},
+      "else": {
+        "actions": {
+          "Terminate_invalid_id": {
+            "type": "Terminate",
+            "runAfter": {},
+            "inputs": {
+              "runStatus": "Failed",
+              "runError": {
+                "code": "InvalidIncidentId",
+                "message": "incidentId must be a numeric Defender XDR incident ID."
+              }
+            }
+          }
+        }
+      }
+    },
+    "Run_investigation": {
+      "type": "Workflow",
+      "runAfter": {
+        "Agent_name": [
+          "Succeeded"
+        ]
+      },
+      "description": "Nested call of the run workflow (start agent, poll, retry once, extract and parse the proposal). No retry: a retry would start a second investigation.",
+      "inputs": {
+        "host": {
+          "triggerName": "manual",
+          "workflow": {
+            "id": "__RUN_WORKFLOW_ID__"
+          }
+        },
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "incidentId": "@outputs('Incident_id')",
+          "agent": "@outputs('Agent_name')"
+        },
+        "retryPolicy": {
+          "type": "none"
+        }
+      }
+    },
+    "Check_run": {
+      "type": "If",
+      "runAfter": {
+        "Run_investigation": [
+          "Succeeded",
+          "Failed",
+          "TimedOut"
+        ]
+      },
+      "expression": {
+        "and": [
+          {
+            "equals": [
+              "@body('Run_investigation')?['ok']",
+              true
+            ]
+          }
+        ]
+      },
+      "actions": {},
+      "else": {
+        "actions": {
+          "Terminate_run_failed": {
+            "type": "Terminate",
+            "runAfter": {},
+            "inputs": {
+              "runStatus": "Failed",
+              "runError": {
+                "code": "@{coalesce(body('Run_investigation')?['error']?['code'], 'RunWorkflowFailed')}",
+                "message": "@{coalesce(body('Run_investigation')?['error']?['message'], 'The run workflow failed without a result; see its run history.')} (run workflow run @{coalesce(body('Run_investigation')?['workflowRun'], 'unknown')})"
+              }
+            }
+          }
+        }
+      }
+    },
+    "Apply_proposal": {
+      "type": "Workflow",
+      "runAfter": {
+        "Check_run": [
+          "Succeeded"
+        ]
+      },
+      "description": "Nested call of the apply workflow (HITL gate and Graph write-back). The incident ID is this trigger's, so the gate compares the proposal with what the caller asked for. No retry: a retry could write a second comment.",
+      "inputs": {
+        "host": {
+          "triggerName": "manual",
+          "workflow": {
+            "id": "__APPLY_WORKFLOW_ID__"
+          }
+        },
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "incidentId": "@outputs('Incident_id')",
+          "run": "@body('Run_investigation')"
+        },
+        "retryPolicy": {
+          "type": "none"
+        }
+      }
+    },
+    "Result": {
+      "type": "Compose",
+      "runAfter": {
+        "Apply_proposal": [
+          "Succeeded",
+          "Failed",
+          "TimedOut"
+        ]
+      },
+      "description": "Same shape as before the split: incidentId, gate, proposal, report, attempts, agent, memoryStatus, updates.",
+      "inputs": "@body('Apply_proposal')"
+    },
+    "Agent_name": {
+      "type": "Compose",
+      "runAfter": {
+        "Validate_incident_id": [
+          "Succeeded"
+        ]
+      },
+      "description": "Optional agent from header, query or body; the run workflow checks it against the deployed agents.",
+      "inputs": "@string(coalesce(triggerOutputs()?['headers']?['agent'], triggerOutputs()?['queries']?['agent'], triggerBody()?['agent'], ''))"
+    }
+  },
+  "outputs": {}
+}

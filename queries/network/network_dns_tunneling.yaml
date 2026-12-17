@@ -1,0 +1,82 @@
+id: network_dns_tunneling
+title: DNS tunnelling and DGA-like query patterns per parent domain
+description: 'Per device and parent domain (last two labels), DNS queries with many unique subdomains, long or encoded-looking
+  first labels, or TXT/NULL lookups, limited to parent domains that at most max_devices devices queried. Uses network-protection
+  DNS inspection and DnsQueryResponse events, so coverage depends on the sensor; two-label parents are approximate for country
+  suffixes. Large cloud and CDN parent domains are excluded; add your own with exclude_domains. A lead, not a verdict.'
+scenarios:
+- network
+- hunting
+- device
+entity_types:
+- device
+- domain
+tables:
+- DeviceNetworkEvents
+- DeviceEvents
+default_hours: 168
+max_hours: 720
+params:
+  devices:
+    type: device[]
+    required: false
+  min_unique_subdomains:
+    type: int
+    required: false
+    default: 30
+    min: 2
+    max: 10000
+  min_label_length:
+    type: int
+    required: false
+    default: 30
+    min: 10
+    max: 63
+  exclude_domains:
+    type: domain[]
+    required: false
+  max_devices:
+    type: int
+    required: false
+    default: 3
+    min: 1
+    max: 50
+kql: |-
+  let cloudparents = dynamic(["amazonaws.com", "cloudfront.net", "akamaiedge.net", "akamai.net", "akadns.net", "edgekey.net", "edgesuite.net",
+      "azureedge.net", "azurefd.net", "trafficmanager.net", "cloudapp.net", "cloudapp.azure.com", "windows.net", "microsoft.com", "office.com",
+      "office.net", "live.com", "msedge.net", "sharepoint.com", "footprintdns.com", "azure.com", "azure.net", "googleapis.com", "gvt1.com", "gvt2.com",
+      "1e100.net", "googlevideo.com", "fastly.net", "cloudflare.net", "cloudflare.com", "apple.com", "icloud.com", "aaplimg.com"]);
+  let dns = materialize(
+      union
+          (DeviceNetworkEvents
+          | where Timestamp between ({start} .. {end})
+          | where ActionType == "DnsConnectionInspected"
+          | extend AF = parse_json(AdditionalFields)
+          | where tostring(AF.direction) == "Out"
+          | project Timestamp, DeviceId, DeviceName, Query = tostring(AF.query), QueryType = tostring(AF.qtype_name), Process = ""),
+          (DeviceEvents
+          | where Timestamp between ({start} .. {end})
+          | where ActionType == "DnsQueryResponse"
+          | project Timestamp, DeviceId, DeviceName, Query = tostring(parse_json(AdditionalFields).DnsQueryString), QueryType = "",
+              Process = tolower(InitiatingProcessFileName))
+      | extend Query = trim_end(@"\.", tolower(Query))
+      | where isnotempty(Query) and Query !endswith ".arpa" and Query !endswith ".local" and Query contains "."
+      | extend ParentDomain = extract(@"([^.]+\.[^.]+)$", 1, Query), FirstLabel = extract(@"^([^.]+)", 1, Query)
+      | where Query != ParentDomain and not(FirstLabel startswith "_")
+      | extend LabelLength = strlen(FirstLabel), Digits = countof(FirstLabel, @"[0-9]", "regex")
+      | extend Encoded = LabelLength >= {min_label_length} or (LabelLength >= 16 and FirstLabel matches regex @"^[a-z0-9]+$" and Digits * 4 >= LabelLength)
+  );
+  let rare = dns | summarize FleetDevices = dcount(DeviceId) by ParentDomain | where FleetDevices <= {max_devices};
+  dns
+  | where array_length({devices}) == 0 or DeviceName in~ ({devices})
+  | where ParentDomain !in (cloudparents)
+  | where array_length({exclude_domains}) == 0 or not(Query has_any ({exclude_domains}))
+  | join kind=inner rare on ParentDomain
+  | summarize Queries = count(), UniqueSubdomains = dcount(Query), EncodedQueries = countif(Encoded), EncodedUnique = dcountif(Query, Encoded), MaxLabelLength = max(LabelLength),
+      TxtOrNull = countif(QueryType in ("TXT", "NULL")), QueryTypes = make_set_if(QueryType, isnotempty(QueryType), 5),
+      Processes = make_set_if(Process, isnotempty(Process), 5), SampleQueries = make_set_if(substring(Query, 0, 120), Encoded, 3),
+      FleetDevices = take_any(FleetDevices), First = min(Timestamp), Last = max(Timestamp)
+      by DeviceName, ParentDomain
+  | where UniqueSubdomains >= {min_unique_subdomains} or EncodedUnique >= 5 or TxtOrNull >= 10
+  | order by EncodedUnique desc, UniqueSubdomains desc
+  | take 200

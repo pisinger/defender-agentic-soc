@@ -1,0 +1,46 @@
+id: container_anomaly_dns
+title: DNS volume outliers per pod (statistical)
+description: 'Pods whose DNS request volume is more than 2 standard deviations above their namespace average (CloudDnsEvents):
+  queries, unique domains, namespace average, z-score. Anomalies for analyst review. (CQ-DNS / CQ4)'
+scenarios:
+- container
+entity_types:
+- cloud
+tables:
+- CloudDnsEvents
+default_hours: 168
+max_hours: 720
+params:
+  clusters:
+    type: text[]
+    required: false
+  namespaces:
+    type: text[]
+    required: false
+kql: |-
+  let PodDns = CloudDnsEvents
+  | where Timestamp between ({start} .. {end})
+  | where EventSubType == "R"
+  | extend ClusterName = case(
+      isnotempty(AzureResourceId), extract(@"(?i)/(?:managedClusters|connectedClusters)/([^/]+)", 1, AzureResourceId),
+      isnotempty(AwsResourceName), extract(@"[^/]+$", 0, AwsResourceName),
+      isnotempty(GcpFullResourceName), extract(@"[^/]+$", 0, GcpFullResourceName),
+      "unknown"),
+      Platform = case(
+      AzureResourceId has "/managedClusters/", "AKS",
+      AzureResourceId has "/connectedClusters/", "Arc",
+      isnotempty(AwsResourceName), "EKS",
+      isnotempty(GcpFullResourceName), "GKE",
+      "Unknown")
+  | where array_length({clusters}) == 0 or ClusterName in~ ({clusters})
+  | where array_length({namespaces}) == 0 or KubernetesNamespace in~ ({namespaces})
+  | summarize QueryCount = count(), UniqueDomains = dcount(DnsQuery) by ClusterName, KubernetesNamespace, KubernetesPodName;
+  PodDns
+  | join kind=inner (PodDns | summarize AvgQueries = avg(QueryCount), StdDev = stdev(QueryCount) by ClusterName, KubernetesNamespace)
+      on ClusterName, KubernetesNamespace
+  | extend ZScore = iff(StdDev > 0, todouble(QueryCount - AvgQueries) / StdDev, 0.0)
+  | where ZScore > 2.0
+  | project ClusterName, KubernetesNamespace, KubernetesPodName, QueryCount, UniqueDomains, NamespaceAvg = round(AvgQueries, 1),
+      ZScore = round(ZScore, 2)
+  | order by ZScore desc
+  | take 100

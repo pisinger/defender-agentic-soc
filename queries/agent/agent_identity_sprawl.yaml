@@ -1,0 +1,52 @@
+id: agent_identity_sprawl
+title: AI agent names backed by several identities
+description: Agent names with more than one agent ID in Agent 365 audit or AgentsInfo, one row per identity with blueprint,
+  inventory lifecycle, audit events and active period, and whether another identity of the same name was active at the same
+  time. Sequential identities usually mean redeploys; overlapping or unknown ones can be shadow copies or leftovers to remove.
+  Adapted from queries/foundry-agent-hunting.md Q22.
+scenarios:
+- agent
+- hunting
+entity_types:
+- agent
+tables:
+- CloudAppEvents
+- AgentsInfo
+default_hours: 720
+max_hours: 720
+params:
+  agents:
+    type: agent[]
+    required: false
+kql: |-
+  let audit = CloudAppEvents
+      | where Timestamp between ({start} .. {end})
+      | where ActionType startswith "ExecuteTool" or ActionType == "InferenceCall"
+      | extend R = parse_json(RawEventData)
+      | extend Name = tostring(R.AgentName), AgentIdentity = tostring(R.AgentId), Blueprint = tostring(R.AgentBlueprintId)
+      | where isnotempty(Name) and isnotempty(AgentIdentity)
+      | summarize Events = count(), FirstActive = min(Timestamp), LastActive = max(Timestamp), AuditBlueprint = take_any(Blueprint) by Name, AgentIdentity;
+  let inv = AgentsInfo
+      | where Timestamp between ({start} .. {end})
+      | where isnotempty(EntraAgentID)
+      | summarize arg_max(Timestamp, Name, LifecycleStatus, Platform, EntraBlueprintID, CreatedDateTime) by AgentIdentity = EntraAgentID
+      | project Name, AgentIdentity, LifecycleStatus, Platform, InvBlueprint = EntraBlueprintID, CreatedDateTime;
+  let ids = audit
+      | join kind=fullouter inv on Name, AgentIdentity
+      | extend Name = coalesce(Name, Name1), AgentIdentity = coalesce(AgentIdentity, AgentIdentity1)
+      | where array_length({agents}) == 0 or Name in~ ({agents}) or AgentIdentity in ({agents})
+      | extend Blueprint = coalesce(InvBlueprint, AuditBlueprint), Events = coalesce(Events, 0)
+      | project Name, AgentIdentity, Blueprint, Platform, LifecycleStatus, CreatedDateTime, Events, FirstActive, LastActive;
+  let multi = ids | summarize Identities = dcount(AgentIdentity), Blueprints = dcount(Blueprint) by Name | where Identities > 1;
+  let overlap = ids
+      | where isnotnull(FirstActive)
+      | join kind=inner (ids | where isnotnull(FirstActive) | project Name, Other = AgentIdentity, OF = FirstActive, OL = LastActive) on Name
+      | where Other != AgentIdentity and FirstActive <= OL and OF <= LastActive
+      | summarize OverlapsWith = dcount(Other) by Name, AgentIdentity;
+  ids
+  | join kind=inner multi on Name
+  | join kind=leftouter overlap on Name, AgentIdentity
+  | extend OverlapsWith = coalesce(OverlapsWith, 0), InventoryState = coalesce(LifecycleStatus, "not in AgentsInfo")
+  | project Name, Identities, Blueprints, AgentIdentity, Blueprint, Platform, InventoryState, CreatedDateTime, Events, FirstActive, LastActive, OverlapsWith
+  | order by Name asc, FirstActive asc
+  | take 300

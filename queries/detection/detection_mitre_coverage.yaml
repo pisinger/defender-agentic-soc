@@ -1,0 +1,51 @@
+id: detection_mitre_coverage
+title: MITRE ATT&CK and ATLAS coverage of alerts and behaviors
+description: 'Per technique ID seen in AlertInfo or BehaviorInfo: alerts and behaviors, alerts per detection source, tactics,
+  and coverage (alert, alert and behavior, or behavior only). Behavior-only techniques were observed but never produced
+  an alert; a (no technique) row per source shows alerts without any technique tag. This shows what fired, not what rules
+  could detect: a missing technique is a lead for a detection gap, not proof. Defender for Cloud sample alerts are excluded.'
+scenarios:
+- detection
+- hunting
+entity_types: []
+tables:
+- AlertInfo
+- BehaviorInfo
+default_hours: 720
+max_hours: 720
+params: {}
+kql: |-
+  let alerts = AlertInfo
+      | where Timestamp between ({start} .. {end})
+      | where Title !startswith "[SAMPLE ALERT]"
+      | summarize arg_min(Timestamp, AttackTechniques, Category, DetectionSource) by AlertId
+      | extend Techs = parse_json(AttackTechniques);
+  let alertTech = alerts
+      | mv-expand T = Techs to typeof(string)
+      | where isnotempty(T)
+      | extend TechniqueId = coalesce(extract(@"\(((AML\.)?T[0-9]+(\.[0-9]+)?)\)\s*$", 1, T), T)
+      | summarize Alerts = dcount(AlertId), Name = take_any(T), AlertTactics = make_set(Category, 8) by TechniqueId, DetectionSource
+      | summarize Alerts = sum(Alerts), Name = take_any(Name), AlertTactics = make_set(AlertTactics, 8),
+          AlertsBySource = make_bag(bag_pack(DetectionSource, Alerts)) by TechniqueId;
+  let untagged = alerts
+      | where array_length(Techs) == 0 or isnull(Techs)
+      | summarize Alerts = dcount(AlertId), AlertTactics = make_set(Category, 8) by DetectionSource
+      | summarize Alerts = sum(Alerts), AlertTactics = make_set(AlertTactics, 8), AlertsBySource = make_bag(bag_pack(DetectionSource, Alerts))
+      | extend TechniqueId = "(no technique)", Name = "alerts without a technique tag";
+  let behaviorTech = BehaviorInfo
+      | where Timestamp between ({start} .. {end})
+      | mv-expand T = parse_json(AttackTechniques) to typeof(string)
+      | where isnotempty(T)
+      | extend TechniqueId = coalesce(extract(@"\(((AML\.)?T[0-9]+(\.[0-9]+)?)\)\s*$", 1, T), T)
+      | summarize Behaviors = dcount(BehaviorId), BehaviorName = take_any(T), BehaviorTactics = make_set(Categories, 8),
+          BehaviorSources = make_set(DetectionSource, 8), BehaviorActions = make_set(ActionType, 5) by TechniqueId;
+  union alertTech, untagged
+  | join kind=fullouter behaviorTech on TechniqueId
+  | extend TechniqueId = coalesce(TechniqueId, TechniqueId1), Name = coalesce(Name, BehaviorName),
+      Alerts = coalesce(Alerts, 0), Behaviors = coalesce(Behaviors, 0)
+  | extend Coverage = case(TechniqueId == "(no technique)", "no technique tag", Alerts > 0 and Behaviors > 0, "alert and behavior",
+      Alerts > 0, "alert", "behavior only (no alert)")
+  | project TechniqueId, Name = substring(Name, 0, 120), Coverage, Alerts, AlertsBySource, AlertTactics, Behaviors, BehaviorSources,
+      BehaviorTactics, BehaviorActions
+  | order by Coverage desc, Alerts desc, Behaviors desc
+  | take 500

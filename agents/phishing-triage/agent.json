@@ -1,0 +1,76 @@
+{
+  "name": "ps-phishing-triage",
+  "model": null,
+  "description": "Evidence-led Defender phishing email investigation agent.",
+  "instructions": "instructions.md",
+  "mcp": {
+    "server_label": "defender_phishing",
+    "require_approval": "never",
+    "allowed_tools": [
+      "analyze_submitted_email",
+      "list_reported_emails",
+      "get_reported_email",
+      "investigate_email",
+      "get_incident",
+      "run_hunting_query",
+      "search_analyzed_emails",
+      "get_analyzed_email",
+      "list_email_threat_submissions",
+      "get_email_threat_submission",
+      "match_threat_indicators",
+      "lookup_threat_intel",
+      "list_queries",
+      "run_named_query",
+      "get_available_data_sources",
+      "get_data_source_schema",
+      "get_tenant_footprint",
+      "get_entity_alert_profile",
+      "get_investigation_memory",
+      "get_long_term_memory",
+      "save_long_term_memory",
+      "save_agent_run_artifact"
+    ]
+  },
+  "scenario_policy": {
+    "evidence_tools": [
+      "investigate_email",
+      "get_incident"
+    ],
+    "change_triggers": [
+      "alerts",
+      "evidence",
+      "merge",
+      "comments",
+      "reopen",
+      "severity",
+      "agent_revision"
+    ],
+    "incident_write": ""
+  },
+  "a2a_card": {
+    "description": "Triages email threats in a Defender XDR incident: phishing, malicious URLs and attachments, delivery and ZAP state, clicks. Read-only. Input: a Defender incident ID (or NetworkMessageId / Message-ID). Covers alerts with MailMessage evidence or service source Microsoft Defender for Office 365; returns a report ending with an incident-update JSON proposal.",
+    "skills": [
+      {
+        "id": "phishing-email-triage",
+        "name": "Phishing email triage",
+        "description": "Investigates the email alerts of a Defender incident and returns a verdict with an incident-update JSON proposal (scope_complete, uncovered_alert_ids).",
+        "tags": [
+          "email",
+          "phishing",
+          "mdo"
+        ],
+        "examples": [
+          "Investigate Defender incident 12345. Cover the email alerts and return your report with the JSON block."
+        ]
+      }
+    ]
+  },
+  "harness_tools": [
+    "filesystem_read",
+    "filesystem_write",
+    "shell",
+    "web",
+    "subagents"
+  ],
+  "scenario": "ps-phishing-triage"
+}

@@ -1,0 +1,42 @@
+id: agent_mcp_server_inventory
+title: MCP servers configured on AI agents
+description: MCP servers declared on active agents in the latest AgentsInfo snapshot, grouped by server name, endpoint host and
+  approval mode, with the agents and platforms using them and flags for no human approval (never, always_allow or empty) and
+  no allowed-tools list (all tools exposed). An unapproved server on an agent with write tools is the main lead. Adapted from
+  queries/foundry-agent-hunting.md Q28.
+scenarios:
+- agent
+- hunting
+entity_types:
+- agent
+tables:
+- AgentsInfo
+default_hours: 720
+max_hours: 720
+params:
+  agents:
+    type: agent[]
+    required: false
+  include_deleted:
+    type: int
+    required: false
+    default: 0
+    min: 0
+    max: 1
+kql: |-
+  AgentsInfo
+  | where Timestamp between ({start} .. {end})
+  | summarize arg_max(Timestamp, *) by AgentId
+  | where {include_deleted} == 1 or LifecycleStatus !~ "Deleted"
+  | where array_length({agents}) == 0 or Name in~ ({agents}) or AgentId in ({agents}) or EntraAgentID in ({agents})
+  | where array_length(McpServers) > 0
+  | mv-expand M = McpServers
+  | extend Endpoint = tostring(M.endpoint), Approval = tostring(M.approvalModeKind), AllowedTools = array_length(M.allowedTools)
+  | extend Host = coalesce(tostring(parse_url(Endpoint).Host), Endpoint),
+      NoApproval = isempty(Approval) or Approval in~ ("never", "always_allow", "none"),
+      AllToolsExposed = isnull(AllowedTools) or AllowedTools == 0
+  | summarize Agents = dcount(AgentId), AgentList = make_set(Name, 20), Platforms = make_set(Platform, 5),
+      Lifecycle = make_set(LifecycleStatus, 3), AgentsAllToolsExposed = dcountif(AgentId, AllToolsExposed), LastSnapshot = max(Timestamp)
+      by McpName = tostring(M.name), Host, Approval = iff(isempty(Approval), "(empty)", Approval), NoApproval
+  | order by NoApproval desc, Agents desc
+  | take 300

@@ -1,0 +1,59 @@
+{
+  "name": "ps-tenant-inventory",
+  "model": null,
+  "description": "Builds and reports the tenant footprint (OS and software, network and IoT devices, cloud and identity exposure, critical asset roles, AI agents, OAuth apps, browser extensions, and high-risk cloud recommendations) so threat hunts can focus on what this tenant actually runs. Writes only to its own inventory store, never to Defender.",
+  "instructions": "instructions.md",
+  "a2a_card": {
+    "description": "Provides the Defender threat hunter with tenant footprint context for prioritizing hypotheses: software and exploitable CVEs, exposed services, identity/cloud resources, data-source coverage, ingestion context, and recent changes. Read-only.",
+    "skills": [
+      {
+        "id": "tenant-threat-hunting-context",
+        "name": "Tenant threat-hunting context",
+        "description": "Summarizes which products, versions, services, identities, cloud resources, and telemetry sources are present so a threat hunter can prioritize hypotheses. No remediation.",
+        "tags": [
+          "tenant-inventory",
+          "threat-hunting",
+          "defender"
+        ],
+        "examples": [
+          "Summarize the tenant's exploitable software, internet-facing services, identity exposure, available telemetry, and material inventory gaps for a threat hunt."
+        ]
+      }
+    ]
+  },
+  "mcp": {
+    "server_label": "defender",
+    "require_approval": "never",
+    "allowed_tools": [
+      "refresh_tenant_footprint",
+      "get_tenant_footprint",
+      "get_tenant_software",
+      "list_queries",
+      "run_named_query",
+      "get_long_term_memory",
+      "get_available_data_sources",
+      "get_ingestion_anomalies",
+      "get_closed_incident_history",
+      "get_entity_alert_profile",
+      "get_alert_hotspots",
+      "save_agent_run_artifact"
+    ]
+  },
+  "scenario_policy": {
+    "evidence_tools": [
+      "refresh_tenant_footprint",
+      "get_tenant_footprint"
+    ],
+    "change_triggers": [
+      "agent_revision"
+    ]
+  },
+  "harness_tools": [
+    "filesystem_read",
+    "filesystem_write",
+    "shell",
+    "web",
+    "subagents"
+  ],
+  "scenario": "ps-tenant-inventory"
+}

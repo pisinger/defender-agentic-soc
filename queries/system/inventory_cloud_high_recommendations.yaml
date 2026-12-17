@@ -1,0 +1,35 @@
+id: inventory_cloud_high_recommendations
+title: High and critical cloud security recommendations
+description: 'Tenant-wide high and critical unhealthy Defender for Cloud and Security for AI recommendations from the latest
+  ExposureRecommendations snapshot per assessment and asset. Grouped by recommendation, severity, and product; counts affected
+  resources and assessments. Lower-severity items are excluded to keep the tenant footprint focused.'
+scenarios:
+- inventory
+- hunting
+entity_types:
+- cloud
+tables:
+- ExposureRecommendations
+default_hours: 720
+max_hours: 720
+footprint: cloud_recommendation
+state_table: true
+params: {}
+kql: |-
+  let Latest = materialize(ExposureRecommendations
+      | where ReportTime between ({start} .. {end})
+      | extend AssetArm = tolower(AssetId)
+      | summarize arg_max(ReportTime, *) by AssessmentKey, AssetArm);
+  Latest
+  | where StatusCode == "Unhealthy" and Severity in ("High", "Critical")
+  | extend SecurityIssue = tostring(AdditionalFields.SecurityIssue),
+      RiskLevel = tostring(AdditionalFields.Risk.level)
+  | summarize Devices = dcount(AssetArm), Assessments = dcount(AssessmentKey),
+      RiskFactors = make_set(tostring(AdditionalFields.Risk.riskFactors), 5),
+      SecurityIssue = take_any(SecurityIssue), RiskLevel = take_any(RiskLevel), LastReport = max(ReportTime)
+      by Name = Title, Version = Severity, DeviceType = ProductName
+  | extend Category = "cloud_recommendation",
+      Detail = strcat("Unhealthy assessments: ", Assessments, "; security issue: ", SecurityIssue,
+          "; risk level: ", RiskLevel, "; risk factors: ", tostring(RiskFactors), "; latest report: ", tostring(LastReport))
+  | project Category, Name, Version, DeviceType, Devices, Detail
+  | top 300 by Devices desc

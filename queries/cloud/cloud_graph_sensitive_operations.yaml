@@ -1,0 +1,63 @@
+id: cloud_graph_sensitive_operations
+title: High-privilege Microsoft Graph operations by apps and users
+description: 'Microsoft Graph requests (GraphAPIAuditEvents) in sensitive categories: directory role grants, app permission grants
+  and consents, app or service principal secrets, keys, federated credentials and owners, Conditional Access and authentication
+  policies, user authentication methods, domain federation, and mailbox reads across many users. Per caller (application and
+  account object ID) and category: calls, writes, failures, distinct targets, URI templates (IDs and UPNs masked), IPs, and NewCategory
+  = the caller did not use this category in the preceding baseline_days. A new category for an app, writes by an app that normally
+  reads, or mailbox reads across many users are the leads. Optional app_ids scope (application or service principal IDs).'
+scenarios:
+- cloud
+- hunting
+entity_types:
+- app
+- user
+tables:
+- GraphAPIAuditEvents
+default_hours: 24
+max_hours: 168
+params:
+  app_ids:
+    type: guid[]
+    required: false
+  baseline_days:
+    type: int
+    required: false
+    default: 7
+    min: 1
+    max: 23
+kql: |-
+  let Events = materialize(GraphAPIAuditEvents
+      | where Timestamp between (({start} - {baseline_days} * 1d) .. {end})
+      | where array_length({app_ids}) == 0 or ApplicationId in~ ({app_ids}) or ServicePrincipalId in~ ({app_ids})
+      | where RequestUri has_any ("roleManagement", "directoryRoles", "appRoleAssignments", "appRoleAssignedTo", "oauth2PermissionGrants", "addPassword", "addKey",
+          "federatedIdentityCredentials", "owners", "conditionalAccess", "policies", "authentication", "domains", "messages", "mailFolders")
+      | extend Path = tolower(tostring(parse_url(RequestUri).Path))
+      | where not(Path has_any ("/estimateaccess", "/checkaccess", "/getbyids", "/checkmembergroups", "/getmembergroups", "/delta"))
+      | extend Write = RequestMethod in ("POST", "PATCH", "PUT", "DELETE")
+      | extend Category = case(
+          Path has_any ("/rolemanagement/", "/directoryroles/") and Write, "Directory role grant or change",
+          Path has_any ("/approleassignments", "/approleassignedto", "/oauth2permissiongrants") and Write, "App permission grant or consent",
+          Path has_any ("/addpassword", "/addkey", "/federatedidentitycredentials") and Write, "App credential added",
+          Path has "/owners/" and Path has_any ("/applications/", "/serviceprincipals/") and Write, "App owner change",
+          Path has_any ("/identity/conditionalaccess/", "/policies/") and Write, "Conditional Access or tenant policy change",
+          Path has "/authentication/" and Path has "/users/" and Write, "User authentication method change",
+          Path has "/domains" and Write, "Domain or federation change",
+          Path has "/users/" and Path has_any ("/messages", "/mailfolders") and RequestMethod == "GET", "Mailbox read",
+          "")
+      | where isnotempty(Category)
+      | extend Template = replace_regex(replace_regex(Path, @"[0-9a-f]{{8}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{12}}", "<id>"), @"/[^/]*@[^/]*", "/<upn>")
+      | extend Target = extract(@"/(?:users|applications|serviceprincipals|directoryroles|domains)/([^/]+)", 1, Path)
+      | project Timestamp, ApplicationId, AccountObjectId, Category, Write, Template, Target, IpAddress, Failed = toint(ResponseStatusCode) >= 400);
+  let Baseline = Events | where Timestamp < {start} | distinct ApplicationId, AccountObjectId, Category | extend Known = true;
+  Events
+  | where Timestamp >= {start}
+  | summarize Calls = count(), Writes = countif(Write), Failures = countif(Failed), Targets = dcount(Target), Templates = make_set(Template, 8),
+      IPs = make_set_if(IpAddress, isnotempty(IpAddress), 5), First = min(Timestamp), Last = max(Timestamp)
+      by ApplicationId, AccountObjectId, Category
+  | join kind=leftouter Baseline on ApplicationId, AccountObjectId, Category
+  | extend NewCategory = isnull(Known), CallerKind = iff(isempty(AccountObjectId), "app-only", "delegated")
+  | extend Rank = iff(NewCategory, 3, 0) + iff(Category != "Mailbox read", 2, 0) + iff(Category == "Mailbox read" and Targets >= 10, 3, 0) + iff(Failures > 0, 1, 0)
+  | sort by Rank desc, Writes desc, Targets desc
+  | take 300
+  | project ApplicationId, AccountObjectId, CallerKind, Category, NewCategory, Calls, Writes, Failures, Targets, Templates, IPs, First, Last

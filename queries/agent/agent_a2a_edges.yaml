@@ -1,0 +1,51 @@
+id: agent_a2a_edges
+title: AI agent-to-agent (A2A) delegation edges
+description: Caller to target edges built from A2A tool calls (remote_a2a_<connection>.SendMessage), with calls, traces, p95
+  duration, the caller's fan-out, and whether the edge is new against a preceding baseline. Target is the A2A connection
+  name, not always the agent name. A new edge, or a caller that never delegated before, is a lead to check against the
+  intended design. Adapted from
+  queries/foundry-agent-hunting.md Q10-Q12.
+scenarios:
+- agent
+- hunting
+entity_types:
+- agent
+tables:
+- CloudAppEvents
+default_hours: 168
+max_hours: 720
+params:
+  agents:
+    type: agent[]
+    required: false
+  baseline_days:
+    type: int
+    required: false
+    default: 14
+    min: 1
+    max: 23
+kql: |-
+  let a2a = CloudAppEvents
+      | where Timestamp between (({start} - {baseline_days} * 1d) .. {end})
+      | where ActionType startswith "ExecuteTool"
+      | where RawEventData has "remote_a2a_"
+      | extend R = parse_json(RawEventData)
+      | extend Caller = tostring(R.AgentName), CallerId = tostring(R.AgentId), Tool = tostring(R.ToolName)
+      | where Tool startswith "remote_a2a_"
+      | extend Target = extract(@"^remote_a2a_([^.]+)", 1, Tool), TraceId = tostring(R.TraceId),
+          DurationSec = datetime_diff('second', todatetime(R.CompletionTime), todatetime(R.CreationTime));
+  let baseline = a2a | where Timestamp < {start} | distinct Caller, Target | extend Known = true;
+  let knownCallers = a2a | where Timestamp < {start} | distinct Caller | extend KnownCaller = true;
+  a2a
+  | where Timestamp >= {start}
+  | where array_length({agents}) == 0 or Caller in~ ({agents}) or CallerId in ({agents}) or Target has_any ({agents})
+  | summarize Calls = count(), Traces = dcount(TraceId), P95Sec = percentile(DurationSec, 95), MaxSec = max(DurationSec),
+      First = min(Timestamp), Last = max(Timestamp) by Caller, Target
+  | as edges
+  | join kind=leftouter (edges | summarize CallerFanOut = dcount(Target) by Caller) on Caller
+  | join kind=leftouter baseline on Caller, Target
+  | join kind=leftouter knownCallers on Caller
+  | extend NewEdge = isempty(Known), NewCaller = isempty(KnownCaller)
+  | project Caller, Target, Calls, Traces, P95Sec, MaxSec, CallerFanOut, NewEdge, NewCaller, First, Last
+  | order by NewCaller desc, NewEdge desc, Calls desc
+  | take 300

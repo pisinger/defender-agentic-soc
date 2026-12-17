@@ -1,0 +1,23 @@
+id: defender_admin_coverage
+title: Defender admin activity coverage
+description: Summarizes observed Defender configuration, policy, detection, access, and audit-control operations with counts,
+  actor samples, and first/last times. Incident lifecycle operations are excluded.
+scenarios:
+- admin-audit
+entity_types: []
+tables:
+- CloudAppEvents
+default_hours: 720
+max_hours: 720
+params: {}
+kql: |-
+  CloudAppEvents
+  | where Timestamp between ({start} .. {end})
+  | extend R = parse_json(RawEventData), Workload = tostring(parse_json(RawEventData).Workload)
+  | where Workload in ("Microsoft365Defender", "MicrosoftDefenderForEndpoint", "MicrosoftDefenderExperts", "URBAC", "MicrosoftDefenderForIdentity", "MicrosoftSecurityForAI", "AzureActiveDirectory") or Application == "Microsoft Exchange Online"
+  | where ActionType !contains "Incident" and tostring(R.Operation) !contains "Incident"
+  | where ActionType matches regex @"(?i)(CustomDetection|SuppressionRule|Indicator|SetAdvancedFeatures|ChangeDataRetention|DownloadOffboardingPkg|Offboard|Role|Assignment|IsolateDevice|ReleaseFromIsolation|RunLiveResponse|LiveResponse|CollectInvestigationPackage|RunAntiVirusScan|RestrictAppExecution|RemoveAppRestrictions|StopAndQuarantineFile|DownloadFile|LogsCollection|RemediationAction|Sensor|SecurityForAI|PromptEvidence|member to role|member from role|eligible member|Set-AdminAuditLogConfig|AntiPhish|SafeLinks|SafeAttachment|MalwareFilter|TenantAllowBlockList|TransportRule)"
+  | extend ActorName = coalesce(AccountDisplayName, tostring(R.AppAccessContext.ClientAppName), AccountId, tostring(R.UserId), "(unknown)")
+  | extend ActorKind = case(ActorName startswith "API-App:" or ActorName startswith "Microsoft 365 Defender-" or ActorName =~ "system", "application", toint(R.UserType) in (2, 7), "admin", toint(R.UserType) in (5, 6), "application", toint(R.UserType) == 4, "system", toint(R.UserType) == 0, "user", "other")
+  | summarize Events = count(), Actors = make_set(ActorName, 5), ActorKinds = make_set(ActorKind), First = min(Timestamp), Last = max(Timestamp) by Workload, Operation = ActionType
+  | order by Workload asc, Events desc

@@ -1,0 +1,37 @@
+id: inventory_remote_access_tools
+title: Remote access, RMM and tunnelling software installed
+description: 'Installed remote-access, remote monitoring and management (RMM), remote-desktop and tunnelling software from
+  the TVM software inventory on devices active in the window, per product and version with device counts and platforms.
+  Attackers abuse these tools for persistence and hands-on-keyboard access, so a tool on few devices or outside the
+  sanctioned set is a hunting lead. Counts only.'
+scenarios:
+- inventory
+- hunting
+- device
+entity_types:
+- device
+tables:
+- DeviceTvmSoftwareInventory
+- DeviceInfo
+default_hours: 168
+max_hours: 720
+footprint: remote_access_tool
+params: {}
+kql: |-
+  let rmm = dynamic(["anydesk", "teamviewer", "screenconnect", "connectwise", "splashtop", "logmein", "gotoassist", "goto resolve",
+      "bomgar", "beyondtrust remote", "remote utilities", "rustdesk", "dwservice", "atera", "ninjarmm", "ninjaone", "kaseya",
+      "n-able", "solarwinds take control", "zoho assist", "manageengine remote", "supremo", "ammyy", "radmin", "tightvnc",
+      "ultravnc", "realvnc", "vnc server", "tigervnc", "chrome remote desktop", "parsec", "meshagent", "tactical rmm",
+      "ngrok", "cloudflared", "tailscale", "zerotier", "openvpn", "wireguard", "remotepc", "action1", "pdq connect", "syncro"]);
+  let active = DeviceInfo
+      | where Timestamp between ({start} .. {end})
+      | distinct DeviceId;
+  DeviceTvmSoftwareInventory
+  | where DeviceId in (active)
+  | extend Product = tolower(strcat(SoftwareVendor, " ", SoftwareName))
+  | where Product has_any (rmm) or tolower(SoftwareName) has_any (rmm)
+  | summarize Devices = dcount(DeviceId), Platforms = make_set(OSPlatform, 5)
+      by Category = "remote_access_tool", Name = strcat(SoftwareVendor, " ", SoftwareName), Version = SoftwareVersion
+  | extend DeviceType = "", Detail = strcat("platforms ", strcat_array(Platforms, ", "))
+  | project Category, Name, Version, DeviceType, Devices, Detail
+  | top 200 by Devices desc

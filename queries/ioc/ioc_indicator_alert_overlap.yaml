@@ -1,0 +1,74 @@
+id: ioc_indicator_alert_overlap
+title: Supplied indicators that already appear as evidence in Defender alerts
+description: For each supplied IP, domain (with subdomains), URL or SHA256, lists the Defender alerts whose evidence names it,
+  with title, severity, detection source, evidence role, first and last evidence time and the devices and users of the same alert,
+  plus how many alerts name the indicator. Use it to tie fresh threat intelligence to existing alerts and incidents before
+  hunting raw telemetry. No row means no alert evidence in the window, not that the indicator is clean; a hit on a shared, CDN
+  or cloud-provider IP or domain needs corroboration.
+scenarios:
+- ioc
+- incident
+- hunting
+entity_types:
+- ip
+- domain
+- file
+- alert
+tables:
+- AlertEvidence
+default_hours: 720
+max_hours: 720
+params:
+  ips:
+    type: ip[]
+    required: false
+  domains:
+    type: domain[]
+    required: false
+  urls:
+    type: url[]
+    required: false
+  sha256s:
+    type: sha256[]
+    required: false
+require_any:
+- ips
+- domains
+- urls
+- sha256s
+kql: |-
+  let ipList = toscalar(print v = {ips} | mv-expand v to typeof(string) | summarize make_set(tolower(v)));
+  let domainList = toscalar(print v = {domains} | mv-expand v to typeof(string) | summarize make_set(tolower(v)));
+  let urlList = toscalar(print v = {urls} | mv-expand v to typeof(string) | summarize make_set(trim_end("/", tolower(v))));
+  let urlHosts = toscalar(print v = {urls} | mv-expand v to typeof(string)
+      | summarize make_set(tolower(extract(@"^[A-Za-z][A-Za-z0-9+.-]*://(?:[^@/]*@)?([^/:?#\s\\]+)", 1, v))));
+  let hashList = toscalar(print v = {sha256s} | mv-expand v to typeof(string) | summarize make_set(tolower(v)));
+  let hostOf = (u: string) {{ tolower(trim_end(@"\.", extract(@"^(?:[A-Za-z][A-Za-z0-9+.-]*://)?(?:[^@/]*@)?([^/:?#\s\\]+)", 1, u))) }};
+  let domMatch = (h: string) {{ tostring(set_intersect(pack_array(h, extract(@"([^.]+\.[^.]+\.[^.]+\.[^.]+)$", 1, h),
+      extract(@"([^.]+\.[^.]+\.[^.]+)$", 1, h), extract(@"([^.]+\.[^.]+)$", 1, h)), domainList)[0]) }};
+  let urlMatch = (u: string) {{ tostring(set_intersect(pack_array(u), urlList)[0]) }};
+  let hits = materialize(AlertEvidence
+      | where Timestamp between ({start} .. {end})
+      | where RemoteIP in~ (ipList) or replace_string(tolower(RemoteIP), "::ffff:", "") in (ipList) or SHA256 in~ (hashList)
+          or RemoteUrl has_any (domainList) or RemoteUrl has_any (urlHosts)
+      | extend Ip = replace_string(tolower(RemoteIP), "::ffff:", ""), Host = hostOf(RemoteUrl), UrlLower = trim_end("/", tolower(RemoteUrl))
+      | extend IpHit = iff(Ip in (ipList), Ip, ""), HashHit = iff(tolower(SHA256) in (hashList), tolower(SHA256), ""),
+          DomainHit = iff(isnotempty(Host), domMatch(Host), ""), UrlHit = iff(isnotempty(UrlLower), urlMatch(UrlLower), "")
+      | mv-apply u = urlList to typeof(string) on (summarize UrlContains = take_anyif(u, UrlLower contains u))
+      | extend Indicator = coalesce(IpHit, HashHit, UrlHit, UrlContains, DomainHit),
+          IndicatorType = case(isnotempty(IpHit), "ip", isnotempty(HashHit), "sha256", isnotempty(UrlHit) or isnotempty(UrlContains), "url", "domain")
+      | where isnotempty(Indicator)
+      | summarize FirstSeen = min(Timestamp), LastSeen = max(Timestamp), Title = take_any(Title), Severity = take_any(Severity),
+          ServiceSource = take_any(ServiceSource), DetectionSource = take_any(DetectionSource), EvidenceTypes = make_set(EntityType, 5),
+          EvidenceRoles = make_set(EvidenceRole, 3) by Indicator, IndicatorType, AlertId);
+  let alertEntities = AlertEvidence
+      | where Timestamp between ({start} .. {end})
+      | where AlertId in ((hits | distinct AlertId))
+      | summarize Devices = make_set_if(DeviceName, isnotempty(DeviceName), 5), Users = make_set_if(AccountUpn, isnotempty(AccountUpn), 5) by AlertId;
+  hits
+  | join kind=leftouter alertEntities on AlertId
+  | join kind=inner (hits | summarize IndicatorAlerts = dcount(AlertId) by Indicator) on Indicator
+  | project Indicator, IndicatorType, IndicatorAlerts, AlertId, Title, Severity, ServiceSource, DetectionSource, EvidenceTypes, EvidenceRoles,
+      FirstSeen, LastSeen, Devices, Users
+  | order by Indicator asc, FirstSeen asc
+  | take 500

@@ -1,0 +1,11 @@
+{
+  "campaign_id": "nemesis-iis-2026",
+  "agent_name": "ps-hunter-campaign",
+  "status": "active",
+  "topic": "Investigate NemesIIS (CVE-2026-142748), a critical unauthenticated RCE in ASP.NET on .NET Framework hosted by Microsoft IIS; ASP.NET Core is unaffected. Microsoft released fixes on 8 December 2026. After the memory gate, start with current public web research for exploitation updates and credible IOCs, then verify facts with Microsoft Learn and check concrete IOCs with Defender threat intelligence. Identify tenant IIS/classic ASP.NET servers, including Exchange, SharePoint, or third-party apps; assess framework versions, patch posture, internet exposure, exploitable CVEs, and Exposure Graph paths. Hunt bounded telemetry for exploit attempts and direct execution evidence: w3wp.exe launching vbc.exe, loading App_Web_*.dll, unexpected child processes or commands, web shells, and linked post-exploitation or identity behavior. Confirm current schemas, correlate host/time evidence, and check benign administration, deployment, and scanning. Exposure, patch state, and exploit attempts alone do not prove compromise. Cite sources, save tenant-agnostic queries to PostgreSQL, and alert only on corroborated evidence; patching/restart are recommendations, not agent actions.",
+  "starts_at": "2026-12-17T02:15:00Z",
+  "ends_at": "2027-01-28T02:00:00Z",
+  "review_at": "2027-01-20T12:00:00Z",
+  "interval_hours": 8,
+  "extensions": []
+}

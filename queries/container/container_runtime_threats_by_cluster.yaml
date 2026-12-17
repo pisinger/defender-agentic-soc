@@ -1,0 +1,53 @@
+id: container_runtime_threats_by_cluster
+title: Runtime threat sweep per cluster
+description: 'CloudProcessEvents per cluster and threat category: binary drift, crypto-mining patterns, reverse shells, reconnaissance
+  tools and commands, unexpected processes in system namespaces; count, latest, affected namespaces and pods. (QTHREAT)'
+scenarios:
+- container
+entity_types:
+- cloud
+tables:
+- CloudProcessEvents
+default_hours: 168
+max_hours: 720
+params:
+  clusters:
+    type: text[]
+    required: false
+  namespaces:
+    type: text[]
+    required: false
+kql: |-
+  let MiningPatterns = dynamic(["stratum", "xmrig", "xmr-stak", "ccminer", "cgminer", "cpuminer", "minerd", "ethminer",
+      "nbminer", "phoenixminer", "lolminer", "nicehash", "hashrate", "cryptonight", "randomx", "kawpow", "ethash"]);
+  let ShellPatterns = dynamic(["/dev/tcp/", "/dev/udp/", "bash -i", "sh -i", "nc -e", "ncat -e", "python -c 'import socket",
+      "perl -e 'use Socket", "ruby -rsocket", "mkfifo", "socat", "exec 5<>/dev/tcp"]);
+  let ReconTools = dynamic(["nmap", "masscan", "zmap", "nikto", "gobuster", "linpeas", "pspy", "deepce"]);
+  CloudProcessEvents
+  | where Timestamp between ({start} .. {end})
+  | extend ClusterName = case(
+      isnotempty(AzureResourceId), extract(@"(?i)/(?:managedClusters|connectedClusters)/([^/]+)", 1, AzureResourceId),
+      isnotempty(AwsResourceName), extract(@"[^/]+$", 0, AwsResourceName),
+      isnotempty(GcpFullResourceName), extract(@"[^/]+$", 0, GcpFullResourceName),
+      "unknown"),
+      Platform = case(
+      AzureResourceId has "/managedClusters/", "AKS",
+      AzureResourceId has "/connectedClusters/", "Arc",
+      isnotempty(AwsResourceName), "EKS",
+      isnotempty(GcpFullResourceName), "GKE",
+      "Unknown")
+  | where array_length({clusters}) == 0 or ClusterName in~ ({clusters})
+  | where array_length({namespaces}) == 0 or KubernetesNamespace in~ ({namespaces})
+  | extend ThreatCategory = case(
+      ActionType == "BinaryDrift", "BinaryDrift",
+      ProcessCommandLine has_any (MiningPatterns) or ProcessName in~ (MiningPatterns), "CryptoMining",
+      ProcessCommandLine has_any (ShellPatterns), "ReverseShell",
+      ProcessName in~ (ReconTools) or ProcessCommandLine has_any ("kubectl get secrets", "cat /etc/shadow", "capsh --print"), "Reconnaissance",
+      KubernetesNamespace in ("kube-system", "kube-public", "kube-node-lease", "gatekeeper-system")
+          and ProcessName !in ("pause", "coredns", "etcd", "kube-proxy", "kube-apiserver", "kube-controller-manager", "kube-scheduler"), "SensitiveNamespace",
+      "None")
+  | where ThreatCategory != "None"
+  | summarize ThreatCount = count(), LatestThreat = max(Timestamp), AffectedNamespaces = make_set(KubernetesNamespace, 10),
+      AffectedPods = make_set(KubernetesPodName, 10), SampleCommands = make_set(ProcessCommandLine, 3)
+      by ClusterName, Platform, ThreatCategory
+  | order by ClusterName asc, ThreatCategory asc

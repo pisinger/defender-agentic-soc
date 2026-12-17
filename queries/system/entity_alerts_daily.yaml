@@ -1,0 +1,41 @@
+id: entity_alerts_daily
+title: Alerts per entity per day (entity alert history)
+description: 'Per complete UTC day and entity (user, device, IP, AI agent, service principal, OAuth app, cloud app, cloud
+  resource, container image): distinct alerts, alerts per severity (high, medium, low, informational), alert titles, detection
+  sources and evidence roles. The history the server keeps for a year to find often, first-time, rarely and surging alerted
+  entities.'
+scenarios:
+- inventory
+entity_types:
+- user
+- device
+- cloud
+- agent
+tables:
+- AlertEvidence
+default_hours: 24
+max_hours: 48
+entity_alerts: true
+params: {}
+kql: |-
+  AlertEvidence
+  | where Timestamp between ({start} .. {end})
+  | extend AF = parse_json(AdditionalFields)
+  | extend Key = case(
+      EntityType in ("User", "Mailbox") and isnotempty(AccountUpn), strcat("user:", tolower(AccountUpn)),
+      EntityType == "User" and isnotempty(AccountObjectId), strcat("user:", AccountObjectId),
+      EntityType == "Machine" and isnotempty(DeviceName), strcat("device:", tolower(tostring(split(DeviceName, ".")[0]))),
+      EntityType == "Ip" and isnotempty(RemoteIP), strcat("ip:", RemoteIP),
+      EntityType == "AIAgent", strcat("agent:", tolower(tostring(iff(isnotempty(tostring(AF.AgentName)), AF.AgentName, AF.AgentId)))),
+      EntityType == "ServicePrincipal", strcat("sp:", tolower(tostring(AF.ServicePrincipalObjectId))),
+      EntityType == "OAuthApplication", strcat("app:", tolower(iff(isnotempty(OAuthApplicationId), OAuthApplicationId, tostring(AF.OAuthAppId)))),
+      EntityType == "CloudApplication", strcat("cloudapp:", tolower(iff(isnotempty(Application), Application, tostring(AF.Name)))),
+      EntityType in ("CloudResource", "KubernetesCluster", "ContainerRegistry"), strcat("cloud:", tolower(iff(isnotempty(ResourceID), ResourceID, tostring(AF.ResourceId)))),
+      EntityType == "ContainerImage", strcat("image:", tolower(tostring(AF.ImageId))),
+      "")
+  | where isnotempty(Key) and not(Key endswith ":")
+  | summarize Alerts = dcount(AlertId), High = dcountif(AlertId, Severity == "High"), Medium = dcountif(AlertId, Severity == "Medium"),
+      Low = dcountif(AlertId, Severity == "Low"), Informational = dcountif(AlertId, Severity == "Informational"), Titles = make_set(Title, 5),
+      Sources = make_set(DetectionSource, 4), Roles = make_set(EvidenceRole, 4)
+      by Key, Kind = tostring(split(Key, ":")[0]), Day = startofday(Timestamp)
+  | top 1000 by Alerts desc

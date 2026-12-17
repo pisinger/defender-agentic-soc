@@ -1,0 +1,67 @@
+{
+  "name": "ps-hunter-campaign",
+  "model": "gpt-6.1-sol",
+  "description": "Temporary, topic-scoped proactive threat hunts with campaign-specific PostgreSQL query memory and gated Defender alerts.",
+  "instructions": "instructions.md",
+  "mcp": {
+    "server_label": "defender",
+    "require_approval": "never",
+    "allowed_tools": [
+      "list_hunt_campaigns",
+      "get_hunt_campaign_memory",
+      "save_hunt_campaign_query",
+      "get_available_data_sources",
+      "get_tenant_footprint",
+      "get_exploitable_cve_devices",
+      "get_tenant_software",
+      "get_data_source_schema",
+      "list_queries",
+      "get_long_term_memory",
+      "match_threat_indicators",
+      "lookup_threat_intel",
+      "search_threat_intel_articles",
+      "get_threat_intel_article",
+      "list_threat_intel_article_indicators",
+      "run_hunting_query",
+      "run_named_query",
+      "create_hunt_alert",
+      "save_agent_run_artifact"
+    ]
+  },
+  "extra_mcp": [
+    {
+      "server_label": "ms-learn",
+      "server_url": "https://learn.microsoft.com/api/mcp",
+      "require_approval": "never",
+      "allowed_tools": [
+        "microsoft_docs_search",
+        "microsoft_docs_fetch",
+        "microsoft_code_sample_search"
+      ]
+    },
+    {
+      "server_label": "kql-search",
+      "server_url": "https://www.kqlsearch.com/mcp",
+      "require_approval": "never",
+      "allowed_tools": [
+        "search_kql_queries",
+        "get_kql_query",
+        "list_kql_metadata"
+      ]
+    }
+  ],
+  "native_tools": [
+    "web_search"
+  ],
+  "scenario_policy": {
+    "evidence_tools": [
+      "run_hunting_query",
+      "run_named_query"
+    ],
+    "change_triggers": [
+      "agent_revision"
+    ],
+    "create_alerts": true
+  },
+  "scenario": "ps-hunter-campaign"
+}

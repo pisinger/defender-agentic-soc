@@ -1,0 +1,75 @@
+id: data_external_sharing_destinations
+title: SharePoint and OneDrive sharing to anonymous links, personal mail domains or new external domains
+description: Sharing operations in SharePoint Online and OneDrive per user that create anonymous ("anyone") links, invite or grant
+  access to guests, or target recipients in consumer mail domains or external domains not shared with in the preceding
+  baseline_days, with the files, sites and target domains involved. Volume spikes are covered by user_mass_file_activity; this
+  query is about where data goes. Partner collaboration explains many rows; a user sharing to their own personal address is
+  the strongest lead.
+scenarios:
+- data
+- user
+- hunting
+entity_types:
+- user
+- file
+- domain
+tables:
+- CloudAppEvents
+default_hours: 168
+max_hours: 504
+params:
+  upns:
+    type: upn[]
+    required: false
+  baseline_days:
+    type: int
+    required: false
+    default: 9
+    min: 1
+    max: 9
+  min_events:
+    type: int
+    required: false
+    default: 1
+    min: 1
+    max: 10000
+kql: |-
+  let personal = dynamic(["gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "msn.com", "yahoo.com", "ymail.com", "icloud.com",
+      "me.com", "mac.com", "aol.com", "gmx.com", "gmx.net", "gmx.de", "web.de", "t-online.de", "proton.me", "protonmail.com", "pm.me", "tutanota.com",
+      "tuta.io", "zoho.com", "mail.com", "yandex.com", "yandex.ru", "mail.ru", "qq.com", "163.com", "126.com", "fastmail.com", "hey.com", "outlook.de",
+      "hotmail.de", "hotmail.co.uk", "yahoo.co.uk", "yahoo.de", "libero.it", "orange.fr", "free.fr", "laposte.net"]);
+  let ev = materialize(CloudAppEvents
+      | where Timestamp between (({start} - {baseline_days} * 1d) .. {end})
+      | where Application in ("Microsoft SharePoint Online", "Microsoft OneDrive for Business")
+      | where ActionType in ("AnonymousLinkCreated", "AnonymousLinkUpdated", "SharingInvitationCreated", "SharingSet", "AddedToSecureLink",
+          "SecureLinkCreated", "SecureLinkUpdated", "SharingInvitationUpdated", "AddedToSharingLink")
+      | extend Upn = tolower(tostring(RawEventData.UserId)), Target = tolower(tostring(RawEventData.TargetUserOrGroupName)),
+          TargetType = tostring(RawEventData.TargetUserOrGroupType), Site = tostring(RawEventData.SiteUrl),
+          Item = tostring(RawEventData.SourceFileName), Label = tostring(RawEventData.SensitivityLabelId)
+      | where array_length({upns}) == 0 or Upn in~ ({upns})
+      | extend TargetDomain = iff(Target has "@", tostring(split(Target, "@")[1]), ""),
+          OwnDomain = iff(Upn has "@", tostring(split(Upn, "@")[1]), "")
+      | extend TargetDomain = iff(TargetDomain endswith "#ext#", "", TargetDomain)
+      | extend Guest = TargetType =~ "Guest" or Target has "#ext#",
+          Anonymous = ActionType startswith "Anonymous",
+          External = isnotempty(TargetDomain) and TargetDomain != OwnDomain and not(TargetDomain endswith strcat(".", OwnDomain))
+      | where Anonymous or Guest or External
+      | project Timestamp, Upn, AccountObjectId, ActionType, Target, TargetDomain, Guest, Anonymous, External, Site, Item, Label, IPAddress);
+  let knownDomains = ev | where Timestamp < {start} and isnotempty(TargetDomain) | distinct Upn, TargetDomain;
+  ev
+  | where Timestamp >= {start}
+  | join kind=leftouter (knownDomains | extend Known = true) on Upn, TargetDomain
+  | extend NewDomain = isnotempty(TargetDomain) and isnull(Known), Personal = TargetDomain in (personal)
+  | extend LocalTokens = extract_all(@"([a-z]{{3,}})", tostring(split(Upn, "@")[0]))
+  | extend SelfNamed = Personal and array_length(LocalTokens) > 0 and Target has tostring(LocalTokens[0])
+      and (array_length(LocalTokens) == 1 or Target has tostring(LocalTokens[array_length(LocalTokens) - 1]))
+  | summarize Events = count(), AnonymousLinks = countif(Anonymous), GuestGrants = countif(Guest), PersonalTargets = dcountif(Target, Personal),
+      SelfNamedTargets = dcountif(Target, SelfNamed), NewExternalDomains = dcountif(TargetDomain, NewDomain), Items = dcount(Item),
+      LabelledItems = dcountif(Item, isnotempty(Label)), TargetDomains = make_set_if(TargetDomain, isnotempty(TargetDomain), 10),
+      SampleItems = make_set(substring(Item, 0, 120), 10), Sites = make_set(substring(Site, 0, 150), 5), Operations = make_set(ActionType, 8),
+      Ips = make_set(IPAddress, 5), AccountObjectId = take_any(AccountObjectId), First = min(Timestamp), Last = max(Timestamp) by Upn
+  | where Events >= {min_events}
+  | extend Score = iff(SelfNamedTargets > 0, 4, 0) + iff(PersonalTargets > 0, 2, 0) + iff(AnonymousLinks > 0, 2, 0) + iff(NewExternalDomains > 0, 1, 0)
+      + iff(LabelledItems > 0, 1, 0) + iff(Items >= 20, 1, 0)
+  | order by Score desc, Items desc
+  | take 200

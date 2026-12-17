@@ -1,0 +1,22 @@
+id: device_context
+title: Device profile
+description: 'Latest DeviceInfo per device: OS, join type, onboarding and sensor health, exposure level, public IP, machine
+  group, last seen.'
+scenarios:
+- device
+- incident
+entity_types:
+- device
+tables:
+- DeviceInfo
+default_hours: 168
+max_hours: 720
+params:
+  device_names:
+    type: device[]
+    required: true
+kql: |-
+  DeviceInfo
+  | where Timestamp between ({start} .. {end})
+  | where DeviceName has_any ({device_names})
+  | summarize arg_max(Timestamp, OSPlatform, OSVersion, JoinType, OnboardingStatus, SensorHealthState, ExposureLevel, PublicIP, MachineGroup, DeviceId) by DeviceName

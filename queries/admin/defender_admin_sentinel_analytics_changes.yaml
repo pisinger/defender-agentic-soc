@@ -1,0 +1,21 @@
+id: defender_admin_sentinel_analytics_changes
+title: Sentinel analytics rule audit changes
+description: Optional Sentinel workspace audit of analytics rule create, update, delete, and failed-save events. Run only
+  when get_available_data_sources confirms SentinelAudit is available through Defender Advanced Hunting.
+scenarios:
+- admin-audit
+entity_types: []
+tables:
+- SentinelAudit
+default_hours: 168
+max_hours: 720
+params: {}
+kql: |-
+  SentinelAudit
+  | extend Timestamp = TimeGenerated
+  | where Timestamp between ({start} .. {end})
+  | where SentinelResourceType == "Analytic Rule"
+  | extend X = todynamic(ExtendedProperties)
+  | extend Change = case(Description has "deleted", "deleted", Description has "Create or update" and Status == "Success", "created or updated", Status == "Failure", "failed", "other")
+  | summarize Events = count(), Rules = dcount(SentinelResourceName), RuleNames = make_set(SentinelResourceName, 10), IPs = make_set(tostring(X.CallerIpAddress), 5), First = min(Timestamp), Last = max(Timestamp) by Caller = tostring(X.CallerName), Change
+  | order by Last desc

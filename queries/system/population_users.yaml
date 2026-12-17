@@ -1,0 +1,19 @@
+id: population_users
+title: Active users (population for never-alerted)
+description: 'Accounts with successful Entra sign-ins in the window, as entity keys with sign-in counts: the population the
+  server compares with the alert history to find never-alerted users.'
+scenarios:
+- inventory
+entity_types:
+- user
+tables:
+- EntraIdSignInEvents
+default_hours: 168
+max_hours: 720
+params: {}
+kql: |-
+  EntraIdSignInEvents
+  | where Timestamp between ({start} .. {end})
+  | where ErrorCode == 0 and isnotempty(AccountUpn)
+  | summarize SignIns = count() by Key = strcat("user:", tolower(AccountUpn))
+  | top 1000 by SignIns desc

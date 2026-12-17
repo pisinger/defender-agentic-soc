@@ -1,0 +1,78 @@
+id: inventory_data_sources_defender
+title: Defender Advanced Hunting tables with data (records per table)
+description: 'Records and last record per well-known Defender XDR Advanced Hunting table in the window (default 24 h): which
+  telemetry this tenant actually has (endpoint, email, identity, cloud apps, Entra sign-ins, alerts, and Defender for Cloud
+  audit, Key Vault, container process, and policy events). Defender for Cloud tables are license and integration dependent;
+  a table missing from the result has no data in the window or is not available.'
+scenarios:
+- inventory
+- hunting
+entity_types:
+- data_source
+tables:
+- DeviceProcessEvents
+- DeviceNetworkEvents
+- DeviceFileEvents
+- DeviceRegistryEvents
+- DeviceLogonEvents
+- DeviceImageLoadEvents
+- DeviceEvents
+- DeviceInfo
+- DeviceNetworkInfo
+- DeviceFileCertificateInfo
+- EmailEvents
+- EmailAttachmentInfo
+- EmailUrlInfo
+- EmailPostDeliveryEvents
+- UrlClickEvents
+- IdentityLogonEvents
+- IdentityQueryEvents
+- IdentityDirectoryEvents
+- IdentityInfo
+- CloudAppEvents
+- AlertInfo
+- AlertEvidence
+- EntraIdSignInEvents
+- EntraIdSpnSignInEvents
+- BehaviorInfo
+- BehaviorEntities
+- GraphApiAuditEvents
+- MessageEvents
+- MessagePostDeliveryEvents
+- MessageUrlInfo
+- OAuthAppInfo
+- CampaignInfo
+- DataSecurityEvents
+- AgentsInfo
+- CloudAuditEvents
+- CloudProcessEvents
+- CloudKeyVaultEvents
+- CloudPolicyEnforcementEvents
+- DisruptionAndResponseEvents
+- FileMaliciousContentInfo
+- IdentityEvents
+- IdentityAccountInfo
+- CloudStorageAggregatedEvents
+- CloudDnsEvents
+- DeviceTvmSecureConfigurationAssessment
+- DeviceTvmInfoGathering
+- DeviceBaselineComplianceAssessment
+default_hours: 24
+max_hours: 168
+footprint: data_source
+params: {}
+kql: |-
+  union isfuzzy=true withsource=TableName
+      DeviceProcessEvents, DeviceNetworkEvents, DeviceFileEvents, DeviceRegistryEvents, DeviceLogonEvents, DeviceImageLoadEvents, DeviceEvents,
+      DeviceInfo, DeviceNetworkInfo, DeviceFileCertificateInfo, EmailEvents, EmailAttachmentInfo, EmailUrlInfo, EmailPostDeliveryEvents, UrlClickEvents,
+      IdentityLogonEvents, IdentityQueryEvents, IdentityDirectoryEvents, IdentityInfo, CloudAppEvents, AlertInfo, AlertEvidence, EntraIdSignInEvents,
+      EntraIdSpnSignInEvents, BehaviorInfo, BehaviorEntities, GraphApiAuditEvents, MessageEvents, MessagePostDeliveryEvents, MessageUrlInfo, OAuthAppInfo,
+      CampaignInfo, DataSecurityEvents, AgentsInfo, CloudAuditEvents, CloudProcessEvents, CloudKeyVaultEvents, CloudPolicyEnforcementEvents,
+      DisruptionAndResponseEvents, FileMaliciousContentInfo,
+      IdentityEvents, IdentityAccountInfo, CloudStorageAggregatedEvents, CloudDnsEvents, DeviceTvmSecureConfigurationAssessment, DeviceTvmInfoGathering, DeviceBaselineComplianceAssessment
+  | where Timestamp between ({start} .. {end})
+  | summarize Events = count(), LastRecord = max(Timestamp) by TableName
+  | extend Category = "data_source", Name = TableName, Version = "defender", DeviceType = "records/window",
+      Detail = strcat("last record ", format_datetime(LastRecord, "yyyy-MM-dd HH:mm"), " UTC")
+  | project Category, Name, Version, DeviceType, Events, Detail
+  | sort by Events desc

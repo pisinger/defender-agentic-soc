@@ -1,0 +1,73 @@
+id: data_cloud_file_destruction_burst
+title: Bursts of file deletion, overwrite or extension-changing renames in SharePoint and OneDrive
+description: Per user and hour, SharePoint Online and OneDrive file deletions, recycle-bin purges, version deletions, overwrites and
+  renames that change the file extension, returned when an hour reaches min_files distinct files and exceeds factor times the
+  user's busiest hour in the preceding baseline_days. Mass deletion is a sabotage lead; many overwrites or new extensions from
+  one account or sync client look like ransomware encrypting synced files. Folder clean-ups and migrations explain many rows.
+scenarios:
+- data
+- user
+- hunting
+entity_types:
+- user
+- file
+tables:
+- CloudAppEvents
+default_hours: 24
+max_hours: 504
+params:
+  upns:
+    type: upn[]
+    required: false
+  baseline_days:
+    type: int
+    required: false
+    default: 9
+    min: 1
+    max: 9
+  min_files:
+    type: int
+    required: false
+    default: 50
+    min: 5
+    max: 100000
+  factor:
+    type: int
+    required: false
+    default: 3
+    min: 1
+    max: 100
+kql: |-
+  let ev = materialize(CloudAppEvents
+      | where Timestamp between (({start} - {baseline_days} * 1d) .. {end})
+      | where Application in ("Microsoft SharePoint Online", "Microsoft OneDrive for Business")
+      | where ActionType in ("FileDeleted", "FileRecycled", "FileDeletedFirstStageRecycleBin", "FileDeletedSecondStageRecycleBin", "FileVersionsAllDeleted",
+          "FileVersionRecycled", "FolderDeleted", "FolderRecycled", "FolderDeletedFirstStageRecycleBin", "FolderDeletedSecondStageRecycleBin",
+          "FileModified", "FileRenamed", "FileUploaded", "FileSyncUploadedFull")
+      | extend Upn = tolower(tostring(RawEventData.UserId)), Item = tostring(RawEventData.ObjectId),
+          SrcExt = tolower(tostring(RawEventData.SourceFileExtension)), DstExt = tolower(tostring(RawEventData.DestinationFileExtension))
+      | where array_length({upns}) == 0 or Upn in~ ({upns})
+      | extend Kind = case(ActionType has "Deleted" or ActionType has "Recycled", "delete",
+          ActionType == "FileRenamed" and isnotempty(DstExt) and DstExt != SrcExt, "extension_change",
+          ActionType in ("FileModified", "FileUploaded", "FileSyncUploadedFull"), "overwrite", "")
+      | where isnotempty(Kind)
+      | project Timestamp, Upn, AccountObjectId, Kind, ActionType, Item, DstExt, Site = tostring(RawEventData.SiteUrl),
+          UserAgent = tostring(RawEventData.UserAgent), IPAddress);
+  let baseline = ev
+      | where Timestamp < {start}
+      | summarize Files = dcount(Item) by Upn, Kind, Hour = bin(Timestamp, 1h)
+      | summarize BasePeakHour = max(Files) by Upn, Kind;
+  ev
+  | where Timestamp >= {start}
+  | summarize Files = dcount(Item), Events = count(), NewExtensions = make_set_if(DstExt, Kind == "extension_change", 5),
+      Sites = make_set(substring(Site, 0, 150), 5), SampleItems = make_set(substring(Item, 0, 150), 5), Operations = make_set(ActionType, 6),
+      UserAgents = make_set(substring(UserAgent, 0, 120), 3), Ips = make_set(IPAddress, 5), AccountObjectId = take_any(AccountObjectId)
+      by Upn, Kind, Hour = bin(Timestamp, 1h)
+  | join kind=leftouter baseline on Upn, Kind
+  | project-away Upn1, Kind1
+  | extend BasePeakHour = coalesce(BasePeakHour, 0)
+  | where Files >= {min_files} and Files > {factor} * BasePeakHour
+  | extend Ratio = round(todouble(Files) / max_of(BasePeakHour, 1), 1)
+  | extend Score = case(Kind == "extension_change", 3, Kind == "delete", 2, 1) + iff(BasePeakHour == 0, 1, 0) + iff(array_length(Sites) > 1, 1, 0)
+  | order by Score desc, Files desc
+  | take 200

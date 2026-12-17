@@ -1,0 +1,49 @@
+id: device_lolbin_download
+title: LOLBin downloads and remote script execution
+description: 'Windows living-off-the-land binaries (certutil, bitsadmin, mshta, regsvr32, rundll32, msiexec and others) whose
+  command line carries a URL, UNC/WebDAV path or script protocol, grouped per binary, parent and URL host with fleet prevalence.
+  Rare hosts and Office or script-host parents rank first; a lead, not a verdict, because some installers use these binaries
+  legitimately.'
+scenarios:
+- device
+- hunting
+entity_types:
+- device
+- domain
+tables:
+- DeviceProcessEvents
+default_hours: 168
+max_hours: 720
+params:
+  devices:
+    type: device[]
+    required: false
+kql: |-
+  let lolbins = dynamic(["certutil.exe", "bitsadmin.exe", "mshta.exe", "regsvr32.exe", "rundll32.exe", "msiexec.exe", "wmic.exe",
+      "cmstp.exe", "msbuild.exe", "installutil.exe", "msxsl.exe", "esentutl.exe", "expand.exe", "hh.exe", "forfiles.exe", "finger.exe",
+      "odbcconf.exe", "pcalua.exe", "certreq.exe", "desktopimgdownldr.exe", "xwizard.exe", "presentationhost.exe", "ieexec.exe",
+      "msdt.exe", "scriptrunner.exe", "replace.exe", "mpcmdrun.exe"]);
+  let risky_parents = dynamic(["winword.exe", "excel.exe", "powerpnt.exe", "outlook.exe", "onenote.exe", "mspub.exe", "wscript.exe",
+      "cscript.exe", "mshta.exe", "powershell.exe", "pwsh.exe", "cmd.exe", "explorer.exe", "wmiprvse.exe"]);
+  DeviceProcessEvents
+  | where Timestamp between ({start} .. {end})
+  | where array_length({devices}) == 0 or DeviceName has_any ({devices})
+  | where FileName in~ (lolbins)
+  | where ProcessCommandLine matches regex @"(?i)(https?|ftp)://" or ProcessCommandLine has_any ("@SSL\\", "\\DavWWWRoot", "javascript:", "vbscript:", "scrobj.dll", "-urlcache", "/urlcache", "/transfer", "-downloadfile", "-DownloadFile")
+  | extend Url = extract(@"(?i)((?:https?|ftp)://[^\s""'<>|]+)", 1, ProcessCommandLine)
+  | extend UrlHost = iff(isnotempty(Url), tostring(parse_url(Url).Host), "")
+  | summarize Executions = count(), Devices = dcount(DeviceId), DeviceNames = make_set(DeviceName, 5), Accounts = make_set(AccountName, 5),
+      SampleCommands = make_set(substring(ProcessCommandLine, 0, 300), 3), First = min(Timestamp), Last = max(Timestamp)
+      by LolBin = tolower(FileName), Parent = tolower(InitiatingProcessFileName), UrlHost
+  | join kind=leftouter (
+      DeviceProcessEvents
+      | where Timestamp between ({start} .. {end})
+      | where FileName in~ (lolbins)
+      | where ProcessCommandLine matches regex @"(?i)(https?|ftp)://"
+      | extend UrlHost = tostring(parse_url(extract(@"(?i)((?:https?|ftp)://[^\s""'<>|]+)", 1, ProcessCommandLine)).Host)
+      | summarize FleetDevicesForHost = dcount(DeviceId) by UrlHost
+  ) on UrlHost
+  | project-away UrlHost1
+  | extend RiskyParent = Parent in (risky_parents)
+  | order by RiskyParent desc, FleetDevicesForHost asc, Executions desc
+  | take 200

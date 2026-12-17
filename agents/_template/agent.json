@@ -1,0 +1,32 @@
+{
+  "name": "ps-example-investigation",
+  "model": null,
+  "description": "One sentence: what this agent investigates.",
+  "instructions": "instructions.md",
+  "mcp": {
+    "server_label": "defender",
+    "require_approval": "never"
+  },
+  "scenario_policy": {
+    "evidence_tools": [
+      "get_incident",
+      "run_hunting_query"
+    ],
+    "change_triggers": [
+      "alerts",
+      "evidence",
+      "merge",
+      "comments",
+      "reopen",
+      "severity",
+      "agent_revision"
+    ]
+  },
+  "harness_tools": [
+    "filesystem_read",
+    "filesystem_write",
+    "shell",
+    "web",
+    "subagents"
+  ]
+}

@@ -1,0 +1,46 @@
+id: agent_config_drift
+title: AI agent configuration drift between AgentsInfo snapshots
+description: 'Changes between successive AgentsInfo snapshots per agent: model, instructions (hash), MCP hosts, MCP approval modes,
+  declared tools, permissions, owners, published and lifecycle status. Expected after deployments; an unannounced change to
+  instructions, MCP hosts or approval mode is the lead. Adapted from queries/foundry-agent-hunting.md Q38.'
+scenarios:
+- agent
+- hunting
+entity_types:
+- agent
+tables:
+- AgentsInfo
+default_hours: 168
+max_hours: 720
+params:
+  agents:
+    type: agent[]
+    required: false
+kql: |-
+  AgentsInfo
+  | where Timestamp between ({start} .. {end})
+  | where array_length({agents}) == 0 or Name in~ ({agents}) or AgentId in ({agents}) or EntraAgentID in ({agents})
+  | extend Approvals = strcat_array(array_sort_asc(extract_all(@"approvalModeKind\\?""?:\\?""?([a-z_]+)", tostring(McpServers))), ","),
+      McpHosts = strcat_array(array_sort_asc(extract_all(@"https?://([^/\\""]+)", tostring(McpServers))), ",")
+  | extend Sig = bag_pack("Model", Model, "InstrHash", hash_sha256(Instructions), "McpHosts", McpHosts, "Approvals", Approvals,
+      "ToolsHash", hash_sha256(tostring(DeclaredTools)), "PermHash", hash_sha256(tostring(Permissions)), "OwnersHash", hash_sha256(tostring(Owners)),
+      "Published", PublishedStatus, "Lifecycle", LifecycleStatus)
+  | summarize arg_min(Timestamp, Name, Platform, Sig) by AgentId, SigKey = tostring(Sig)
+  | order by AgentId asc, Timestamp asc
+  | extend PrevSig = iff(prev(AgentId) == AgentId, prev(Sig), dynamic(null))
+  | where isnotnull(PrevSig)
+  | extend Changes = array_concat(
+      iff(tostring(Sig.Model) != tostring(PrevSig.Model), pack_array(strcat("model: ", tostring(PrevSig.Model), " -> ", tostring(Sig.Model))), dynamic([])),
+      iff(tostring(Sig.InstrHash) != tostring(PrevSig.InstrHash), pack_array("instructions changed"), dynamic([])),
+      iff(tostring(Sig.McpHosts) != tostring(PrevSig.McpHosts), pack_array(strcat("MCP hosts: ", tostring(PrevSig.McpHosts), " -> ", tostring(Sig.McpHosts))), dynamic([])),
+      iff(tostring(Sig.Approvals) != tostring(PrevSig.Approvals), pack_array(strcat("MCP approval: ", tostring(PrevSig.Approvals), " -> ", tostring(Sig.Approvals))), dynamic([])),
+      iff(tostring(Sig.ToolsHash) != tostring(PrevSig.ToolsHash), pack_array("declared tools changed"), dynamic([])),
+      iff(tostring(Sig.PermHash) != tostring(PrevSig.PermHash), pack_array("permissions changed"), dynamic([])),
+      iff(tostring(Sig.OwnersHash) != tostring(PrevSig.OwnersHash), pack_array("owners changed"), dynamic([])),
+      iff(tostring(Sig.Published) != tostring(PrevSig.Published), pack_array(strcat("published: ", tostring(PrevSig.Published), " -> ", tostring(Sig.Published))), dynamic([])),
+      iff(tostring(Sig.Lifecycle) != tostring(PrevSig.Lifecycle), pack_array(strcat("lifecycle: ", tostring(PrevSig.Lifecycle), " -> ", tostring(Sig.Lifecycle))), dynamic([])))
+  | where array_length(Changes) > 0
+  | extend RiskyChange = tostring(Changes) has_any ("instructions", "MCP hosts", "MCP approval", "permissions")
+  | project ChangedAt = Timestamp, Name, AgentId, Platform, Changes, RiskyChange
+  | order by RiskyChange desc, ChangedAt desc
+  | take 300

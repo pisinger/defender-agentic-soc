@@ -1,0 +1,39 @@
+id: container_exposure_config
+title: Cluster security configuration and identity count (Exposure Graph)
+description: 'AKS / Arc cluster nodes in the Exposure Graph: local accounts disabled, run command enabled, API server access
+  profile, and the number of managed identities / service principals the cluster can authenticate as. Azure-only. (QEXPOSURE)'
+scenarios:
+- container
+entity_types:
+- cloud
+tables:
+- ExposureGraphNodes
+- ExposureGraphEdges
+default_hours: 24
+max_hours: 720
+state_table: true
+params:
+  clusters:
+    type: text[]
+    required: false
+kql: |-
+  let K8sTypes = dynamic(["microsoft.containerservice/managedclusters", "microsoft.kubernetes/connectedclusters"]);
+  let ClusterConfig = ExposureGraphNodes
+  | where NodeLabel in (K8sTypes)
+  | where array_length({clusters}) == 0 or NodeName in~ ({clusters})
+  | extend LocalAccountsDisabled = tobool(NodeProperties.rawData.disableLocalAccounts),
+      RunCommandEnabled = tobool(NodeProperties.rawData.runCommandEnabled),
+      ApiServerAccess = tostring(NodeProperties.rawData.apiServerAccessProfile)
+  | project NodeName, NodeLabel, LocalAccountsDisabled = coalesce(LocalAccountsDisabled, false),
+      RunCommandEnabled = coalesce(RunCommandEnabled, true), ApiServerAccess;
+  let IdentityCount = ExposureGraphEdges
+  | where SourceNodeLabel in (K8sTypes)
+  | where array_length({clusters}) == 0 or SourceNodeName in~ ({clusters})
+  | where EdgeLabel == "can authenticate as"
+  | where TargetNodeLabel in ("managedidentity", "serviceprincipal")
+  | summarize IdentityCount = dcount(TargetNodeName) by ClusterName = SourceNodeName;
+  ClusterConfig
+  | join kind=leftouter IdentityCount on $left.NodeName == $right.ClusterName
+  | project ClusterName = NodeName, Platform = case(NodeLabel == "microsoft.containerservice/managedclusters", "AKS", "Arc"),
+      LocalAccountsDisabled, RunCommandEnabled, ApiServerAccess, IdentityCount = coalesce(IdentityCount, 0)
+  | order by ClusterName asc

@@ -1,0 +1,91 @@
+id: exposure_privileged_identity_risk
+title: Privileged identities with risky sign-ins or alerts
+description: Users that are critical in the Exposure Graph or hold a privileged Entra role, ranked by risky sign-ins
+  (medium or high sign-in risk, successes counted separately), alerts on the account, and whether a privileged role or group
+  was added to them in the window. A lead for prioritising account review, not proof of compromise.
+scenarios:
+- exposure
+- hunting
+- user
+entity_types:
+- user
+tables:
+- ExposureGraphNodes
+- EntraIdSignInEvents
+- AlertEvidence
+- AlertInfo
+- CloudAppEvents
+default_hours: 168
+max_hours: 720
+params:
+  upns:
+    type: upn[]
+    required: false
+  max_criticality:
+    type: int
+    required: false
+    default: 1
+    min: 0
+    max: 3
+  min_risk:
+    type: int
+    required: false
+    default: 50
+    min: 10
+    max: 100
+  top:
+    type: int
+    required: false
+    default: 50
+    min: 1
+    max: 200
+kql: |-
+  let PrivilegedRoles = dynamic(["Global Administrator", "Privileged Role Administrator", "Privileged Authentication Administrator",
+      "Security Administrator", "Application Administrator", "Cloud Application Administrator", "User Administrator",
+      "Authentication Administrator", "Conditional Access Administrator", "Hybrid Identity Administrator", "Exchange Administrator",
+      "SharePoint Administrator", "Intune Administrator", "Groups Administrator", "Helpdesk Administrator"]);
+  let MaxCrit = {max_criticality};
+  let MinRisk = {min_risk};
+  let Privileged = ExposureGraphNodes
+      | where NodeLabel == "user"
+      | extend Upn = tolower(tostring(NodeProperties.rawData.accountUpn)), ObjectId = tostring(NodeProperties.rawData.accountObjectId),
+          CritLevel = toint(NodeProperties.rawData.criticalityLevel.criticalityLevel), Rules = NodeProperties.rawData.criticalityLevel.ruleNames,
+          Roles = NodeProperties.rawData.assignedRoles
+      | where isnotempty(Upn)
+      | where CritLevel <= MaxCrit or array_length(set_intersect(Roles, PrivilegedRoles)) > 0
+      | where array_length({upns}) == 0 or Upn in~ ({upns})
+      | summarize CritLevel = min(CritLevel), Rules = make_set(Rules, 10), Roles = make_set(Roles, 10), ObjectId = take_any(ObjectId) by Upn;
+  let RiskySignins = EntraIdSignInEvents
+      | where Timestamp between ({start} .. {end})
+      | where RiskLevelDuringSignIn >= MinRisk or RiskLevelAggregated >= MinRisk
+      | extend Upn = tolower(AccountUpn)
+      | where Upn in ((Privileged | project Upn))
+      | summarize RiskySignins = count(), RiskySuccess = countif(ErrorCode == 0), MaxRisk = max(max_of(RiskLevelDuringSignIn, RiskLevelAggregated)),
+          RiskEventTypes = make_set(RiskEventTypes, 5), Countries = make_set(Country, 10), IPs = dcount(IPAddress),
+          Apps = make_set(Application, 5), LastRisky = max(Timestamp) by Upn;
+  let Alerts = AlertEvidence
+      | where Timestamp between ({start} .. {end})
+      | where EntityType == "User" and isnotempty(AccountUpn)
+      | extend Upn = tolower(AccountUpn)
+      | where Upn in ((Privileged | project Upn))
+      | join kind=inner (AlertInfo | where Timestamp between ({start} .. {end}) | project AlertId, Severity, Title) on AlertId
+      | summarize Alerts = dcount(AlertId), HighAlerts = dcountif(AlertId, Severity == "High"), AlertTitles = make_set(Title, 5) by Upn;
+  let PrivilegeAdds = CloudAppEvents
+      | where Timestamp between ({start} .. {end})
+      | where ActionType in ("Add member to role.", "Add eligible member to role.", "Add member to group.", "Add eligible member to group.")
+      | extend R = parse_json(RawEventData)
+      | mv-apply t = R.Target on (summarize Upn = tolower(take_anyif(tostring(t.ID), toint(t.Type) == 5)))
+      | where Upn in ((Privileged | project Upn))
+      | summarize PrivilegeAdds = count(), LastPrivilegeAdd = max(Timestamp) by Upn;
+  Privileged
+  | join kind=leftouter RiskySignins on Upn
+  | join kind=leftouter Alerts on Upn
+  | join kind=leftouter PrivilegeAdds on Upn
+  | where coalesce(RiskySignins, 0) > 0 or coalesce(Alerts, 0) > 0
+  | extend PriorityScore = min_of(coalesce(RiskySuccess, 0) * 20, 80) + min_of(coalesce(RiskySignins, 0) * 5, 30) + iff(MaxRisk >= 100, 30, 0)
+      + min_of(coalesce(HighAlerts, 0) * 30, 90) + min_of(coalesce(Alerts, 0) * 10, 40) + iff(coalesce(PrivilegeAdds, 0) > 0, 25, 0)
+      + (3 - min_of(coalesce(CritLevel, 3), 3)) * 15
+  | project Upn, PriorityScore, CritLevel, CritRules = substring(strcat_array(Rules, ", "), 0, 200), Roles = substring(strcat_array(Roles, ", "), 0, 200),
+      RiskySignins, RiskySuccess, MaxRisk, RiskEventTypes, Countries, IPs, Apps, LastRisky, Alerts, HighAlerts, AlertTitles,
+      PrivilegeAdds, LastPrivilegeAdd
+  | top {top} by PriorityScore desc

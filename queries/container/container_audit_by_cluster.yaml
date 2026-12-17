@@ -1,0 +1,63 @@
+id: container_audit_by_cluster
+title: Kubernetes control-plane operations per cluster
+description: 'Kubernetes API audit (CloudAuditEvents AKS/EKS/GKE rows) per cluster and operation type: pod exec/attach, secret
+  get/list/watch, RBAC changes, pod creation, service-account changes; counts, users, namespaces, source IPs of exec/attach,
+  latest. (QAUDIT)'
+scenarios:
+- container
+entity_types:
+- cloud
+tables:
+- CloudAuditEvents
+default_hours: 168
+max_hours: 720
+params:
+  clusters:
+    type: text[]
+    required: false
+  namespaces:
+    type: text[]
+    required: false
+kql: |-
+  CloudAuditEvents
+  | where Timestamp between ({start} .. {end})
+  | where DataSource in ("Azure Kubernetes Service", "Elastic Kubernetes Service", "Google Kubernetes Engine")
+  | extend AuditResourceId = coalesce(
+      tostring(RawEventData.AzureResourceId),
+      tostring(RawEventData.resourceId),
+      tostring(RawEventData.ResourceId),
+      tostring(RawEventData.ObjectRef.resourceId),
+      tostring(parse_json(tostring(AdditionalFields)).resourceId),
+      tostring(parse_json(tostring(AdditionalFields)).ResourceId))
+  | extend ClusterName = case(
+      AuditResourceId has "/managedClusters/", extract(@"(?i)/managedClusters/([^/]+)", 1, AuditResourceId),
+      AuditResourceId has "/connectedClusters/", extract(@"(?i)/connectedClusters/([^/]+)", 1, AuditResourceId),
+      isnotempty(AuditResourceId), extract(@"[^/]+$", 0, AuditResourceId),
+      "unknown"),
+      Platform = case(
+      DataSource == "Azure Kubernetes Service", "AKS",
+      DataSource == "Elastic Kubernetes Service", "EKS",
+      DataSource == "Google Kubernetes Engine", "GKE",
+      "Unknown")
+  | where array_length({clusters}) == 0 or ClusterName in~ ({clusters})
+  | extend Verb = coalesce(tostring(RawEventData.Verb), tostring(RawEventData.verb)),
+      Resource = coalesce(tostring(RawEventData.ObjectRef.resource), tostring(RawEventData.objectRef.resource)),
+      SubResource = coalesce(tostring(RawEventData.ObjectRef.subresource), tostring(RawEventData.objectRef.subresource)),
+      Namespace = coalesce(tostring(RawEventData.ObjectRef.namespace), tostring(RawEventData.objectRef.namespace)),
+      Name = coalesce(tostring(RawEventData.ObjectRef.name), tostring(RawEventData.objectRef.name)),
+      Username = coalesce(tostring(RawEventData.User.username), tostring(RawEventData.user.username)),
+      StatusCode = toint(coalesce(tostring(RawEventData.ResponseStatus.code), tostring(RawEventData.responseStatus.code)))
+  | where array_length({namespaces}) == 0 or Namespace in~ ({namespaces})
+  | extend OperationType = case(
+      SubResource in ("exec", "attach"), "PodExecAttach",
+      Resource == "secrets" and Verb in ("get", "list", "watch"), "SecretAccess",
+      Resource in ("clusterroles", "clusterrolebindings", "roles", "rolebindings") and Verb in ("create", "update", "patch", "delete"), "RBACChange",
+      Resource == "pods" and Verb == "create", "PodCreation",
+      Resource == "serviceaccounts" and Verb in ("create", "update", "patch"), "ServiceAccountMod",
+      "Other")
+  | where OperationType != "Other"
+  | summarize OpCount = count(), UniqueUsers = dcount(Username), Users = make_set(Username, 10),
+      AffectedNamespaces = make_set(Namespace, 10), SourceIps = make_set(IPAddress, 10), Countries = make_set(CountryCode, 5),
+      Failed = countif(StatusCode >= 400), LatestOp = max(Timestamp)
+      by ClusterName, Platform, OperationType
+  | order by ClusterName asc, OperationType asc

@@ -1,0 +1,57 @@
+id: agent_trace_anomalies
+title: AI agent traces with tool bursts, loops or many agents
+description: One row per TraceId with the agents involved, tool calls, inference calls, distinct tools and duration, kept when
+  it is a tool-call burst, a tool loop with few inferences (tool calls per inference at or above the ratio), or spans several
+  agents. Bursts and loops can mean runaway agents, enumeration or a fixed playbook; compare with the agent's usual runs.
+  Adapted from queries/foundry-agent-hunting.md Q13-Q15.
+scenarios:
+- agent
+- hunting
+entity_types:
+- agent
+tables:
+- CloudAppEvents
+default_hours: 168
+max_hours: 720
+params:
+  agents:
+    type: agent[]
+    required: false
+  burst_tool_calls:
+    type: int
+    required: false
+    default: 50
+    min: 5
+    max: 10000
+  loop_ratio:
+    type: int
+    required: false
+    default: 20
+    min: 2
+    max: 1000
+  min_agents:
+    type: int
+    required: false
+    default: 3
+    min: 2
+    max: 50
+kql: |-
+  CloudAppEvents
+  | where Timestamp between ({start} .. {end})
+  | where ActionType startswith "ExecuteTool" or ActionType in ("InferenceCall", "InvokeAgent")
+  | extend R = parse_json(RawEventData)
+  | extend Agent = coalesce(tostring(R.AgentName), tostring(R.TargetAgentName)), AgentId = coalesce(tostring(R.AgentId), tostring(R.TargetAgentId)),
+      TraceId = coalesce(tostring(R.TraceId), tostring(R.CopilotEventData.TraceId)), Tool = tostring(R.ToolName)
+  | where isnotempty(TraceId)
+  | summarize Agents = make_set_if(Agent, isnotempty(Agent), 10), AgentIds = make_set_if(AgentId, isnotempty(AgentId), 10),
+      ToolCalls = countif(ActionType startswith "ExecuteTool"), Inferences = countif(ActionType == "InferenceCall"),
+      DistinctTools = dcountif(Tool, isnotempty(Tool)), TopTools = make_set_if(Tool, isnotempty(Tool), 8),
+      Start = min(Timestamp), End = max(Timestamp) by TraceId
+  | where array_length({agents}) == 0 or array_length(set_intersect(Agents, {agents})) > 0 or array_length(set_intersect(AgentIds, {agents})) > 0
+  | extend AgentCount = array_length(Agents), DurationMin = datetime_diff('minute', End, Start),
+      ToolsPerInference = round(todouble(ToolCalls) / iff(Inferences == 0, 1, Inferences), 1)
+  | extend Burst = ToolCalls >= {burst_tool_calls}, Loop = ToolCalls >= 10 and ToolsPerInference >= {loop_ratio}, MultiAgent = AgentCount >= {min_agents}
+  | where Burst or Loop or MultiAgent
+  | project TraceId, Agents, AgentCount, ToolCalls, Inferences, ToolsPerInference, DistinctTools, TopTools, Burst, Loop, MultiAgent, Start, DurationMin
+  | order by toint(Burst) + toint(Loop) desc, ToolCalls desc
+  | take 300

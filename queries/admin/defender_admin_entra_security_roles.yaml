@@ -1,0 +1,28 @@
+id: defender_admin_entra_security_roles
+title: Entra security role assignments
+description: Additions and removals of Entra roles that grant Defender or security access. An MS-PIM actor is most likely
+  a PIM activation; a human actor is a direct assignment. Adapted from pisinger/hunting defender-admin-audit-hunting.md (query
+  9).
+scenarios:
+- admin-audit
+entity_types: []
+tables:
+- CloudAppEvents
+default_hours: 168
+max_hours: 720
+params: {}
+kql: |-
+  let securityRoles = dynamic(["Global Administrator", "Security Administrator", "Security Operator", "Security Reader",
+      "Compliance Administrator", "Exchange Administrator", "Attack Simulation Administrator", "Attack Payload Author",
+      "Privileged Role Administrator", "Global Reader"]);
+  CloudAppEvents
+  | where Timestamp between ({start} .. {end})
+  | where ActionType has_any ("member to role", "member from role", "eligible member")
+  | extend R = parse_json(RawEventData)
+  | mv-apply m = R.ModifiedProperties on (summarize Props = make_bag(bag_pack(tostring(m.Name), coalesce(tostring(m.NewValue), tostring(m.OldValue)))))
+  | extend Role = tostring(Props["Role.DisplayName"])
+  | where Role in (securityRoles)
+  | project Timestamp, ActionType, Role, Target = tostring(R.ObjectId),
+      Actor = coalesce(AccountDisplayName, tostring(R.Actor[0].ID)), ActorKind = iff(toint(R.UserType) == 4, "system/PIM", "user"),
+      IPAddress, Result = tostring(R.ResultStatus)
+  | order by Timestamp desc

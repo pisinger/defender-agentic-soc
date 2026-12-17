@@ -1,0 +1,57 @@
+id: user_impossible_travel
+title: Successful sign-ins from distant countries in implausible time
+description: Consecutive successful Entra sign-ins of one account from different countries where the implied travel speed
+  exceeds the threshold. IP geolocation, VPNs, mobile carriers and cloud egress cause false positives; treat as a lead and
+  check device, user agent and the session context. Non-interactive sign-ins are excluded by default because
+  Microsoft services sign in from their own datacenters.
+scenarios:
+- user
+- hunting
+entity_types:
+- user
+- ip
+tables:
+- EntraIdSignInEvents
+default_hours: 168
+max_hours: 720
+params:
+  upns:
+    type: upn[]
+    required: false
+  max_kmh:
+    type: int
+    required: false
+    default: 900
+    min: 100
+    max: 5000
+  include_noninteractive:
+    type: int
+    required: false
+    default: 0
+    min: 0
+    max: 1
+  min_km:
+    type: int
+    required: false
+    default: 500
+    min: 50
+    max: 20000
+kql: |-
+  EntraIdSignInEvents
+  | where Timestamp between ({start} .. {end})
+  | where array_length({upns}) == 0 or AccountUpn in~ ({upns})
+  | where {include_noninteractive} == 1 or set_has_element(todynamic(LogonType), "interactiveUser")
+  | where ErrorCode == 0 and isnotempty(Country) and isnotempty(Latitude) and isnotempty(Longitude)
+  | summarize T = min(Timestamp), Lat = todouble(take_any(Latitude)), Lon = todouble(take_any(Longitude)), Apps = make_set(Application, 3),
+      UserAgent = take_any(substring(UserAgent, 0, 120)) by AccountUpn, Country, City, IPAddress, Window = bin(Timestamp, 15m)
+  | sort by AccountUpn asc, T asc
+  | extend PrevUpn = prev(AccountUpn), PrevT = prev(T), PrevCountry = prev(Country), PrevCity = prev(City), PrevIp = prev(IPAddress),
+      PrevLat = prev(Lat), PrevLon = prev(Lon), PrevAgent = prev(UserAgent)
+  | where AccountUpn == PrevUpn and Country != PrevCountry
+  | extend Km = geo_distance_2points(PrevLon, PrevLat, Lon, Lat) / 1000.0, Hours = (T - PrevT) / 1h
+  | extend Kmh = iff(Hours <= 0, real(1e6), Km / Hours)
+  | where Km >= {min_km} and Kmh >= {max_kmh}
+  | project AccountUpn, PrevT, PrevCountry, PrevCity, PrevIp, T, Country, City, IPAddress, Km = round(Km), Minutes = round(Hours * 60, 1),
+      Kmh = round(Kmh), Apps, SameUserAgent = UserAgent == PrevAgent
+  | order by Kmh desc
+  | take 100

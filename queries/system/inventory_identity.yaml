@@ -1,0 +1,35 @@
+id: inventory_identity
+title: 'Identity infrastructure: on-prem authentication, client apps, privileged roles'
+description: On-premises authentication protocols with accounts and target servers (Defender for Identity), Entra client app
+  types in successful sign-ins (legacy protocols), and accounts per assigned directory role. Counts only.
+scenarios:
+- inventory
+- hunting
+entity_types:
+- user
+tables:
+- IdentityLogonEvents
+- EntraIdSignInEvents
+- IdentityInfo
+default_hours: 168
+max_hours: 720
+footprint: identity
+params: {}
+kql: |-
+  union
+      (IdentityLogonEvents
+          | where Timestamp between ({start} .. {end})
+          | summarize Accounts = dcount(AccountUpn), Targets = dcount(DestinationDeviceName) by Category = "identity",
+              Name = strcat("on-prem auth: ", iff(isempty(Protocol), "unknown", Protocol)), Version = "", DeviceType = ""
+          | extend Detail = strcat("target servers: ", Targets)),
+      (EntraIdSignInEvents
+          | where Timestamp between ({start} .. {end})
+          | where ErrorCode == 0
+          | summarize Accounts = dcount(AccountObjectId) by Category = "identity", Name = strcat("client app: ", iff(isempty(ClientAppUsed), "unknown", ClientAppUsed)), Version = "", DeviceType = ""),
+      (IdentityInfo
+          | where Timestamp between ({start} .. {end})
+          | summarize arg_max(Timestamp, AssignedRoles) by AccountObjectId
+          | mv-expand Role = AssignedRoles to typeof(string)
+          | where isnotempty(Role)
+          | summarize Accounts = dcount(AccountObjectId) by Category = "identity", Name = strcat("role: ", Role), Version = "", DeviceType = "")
+  | top 150 by Accounts desc

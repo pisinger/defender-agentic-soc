@@ -1,0 +1,67 @@
+id: app_signin_new_infrastructure
+title: Service principal sign-ins from new IPs or countries
+description: Service principal sign-ins (EntraIdSpnSignInEvents) in the window from IP addresses or countries the app did not
+  use in the preceding baseline, with success counts, resources accessed and the app's privilege and publisher from
+  OAuthAppInfo. A stolen app secret used from attacker infrastructure shows up here; cloud-hosted apps with dynamic egress
+  produce benign new IPs, so weigh new countries and high privilege first.
+scenarios:
+- app
+- hunting
+entity_types:
+- app
+- ip
+tables:
+- EntraIdSpnSignInEvents
+- OAuthAppInfo
+default_hours: 24
+max_hours: 720
+params:
+  app_ids:
+    type: guid[]
+    required: false
+  baseline_days:
+    type: int
+    required: false
+    default: 14
+    min: 1
+    max: 29
+  include_managed_identities:
+    type: int
+    required: false
+    default: 0
+    min: 0
+    max: 1
+kql: |-
+  let Signins = EntraIdSpnSignInEvents
+      | where Timestamp between (({start} - {baseline_days} * 1d) .. {end})
+      | where {include_managed_identities} == 1 or IsManagedIdentity != true
+      | where array_length({app_ids}) == 0 or ApplicationId in~ ({app_ids}) or ServicePrincipalId in~ ({app_ids})
+      | where isnotempty(IPAddress)
+      | project Timestamp, AppId = tolower(ApplicationId), Application, ServicePrincipalId, IPAddress, Country, ErrorCode, ResourceDisplayName,
+          IsManagedIdentity, UserAgent;
+  let Baseline = Signins | where Timestamp < {start};
+  let KnownIps = Baseline | distinct AppId, IPAddress;
+  let KnownCountries = Baseline | distinct AppId, Country;
+  let BaselineApps = Baseline | summarize BaselineSignins = count(), BaselineIps = dcount(IPAddress) by AppId;
+  let Apps = OAuthAppInfo
+      | where Timestamp between (({end} - 3d) .. {end})
+      | summarize arg_max(Timestamp, AppName, PrivilegeLevel, VerifiedPublisher, AppOrigin) by AppId = tolower(OAuthAppId)
+      | project AppId, AppName, PrivilegeLevel, Publisher = tostring(VerifiedPublisher.displayName), AppOrigin;
+  Signins
+  | where Timestamp >= {start}
+  | join kind=leftanti KnownIps on AppId, IPAddress
+  | join kind=leftouter (KnownCountries | extend CountryKnown = true) on AppId, Country
+  | summarize NewIpSignins = count(), NewIpSuccess = countif(ErrorCode == 0), NewIps = dcount(IPAddress), NewIpSample = make_set(IPAddress, 10),
+      Countries = make_set(Country, 10), NewCountries = make_set_if(Country, isnull(CountryKnown) and isnotempty(Country), 10),
+      Resources = make_set(ResourceDisplayName, 5), UserAgents = make_set(substring(UserAgent, 0, 80), 3), First = min(Timestamp), Last = max(Timestamp),
+      IsManagedIdentity = max(toint(IsManagedIdentity)) by AppId, Application
+  | join kind=leftouter BaselineApps on AppId
+  | join kind=leftouter Apps on AppId
+  | extend FirstTimeApp = isnull(BaselineSignins)
+  | extend PriorityScore = min_of(array_length(NewCountries) * 25, 50) + iff(NewIpSuccess > 0, 20, 0) + min_of(NewIps * 3, 30)
+      + iff(PrivilegeLevel == "High", 25, 0) + iff(isempty(Publisher), 5, 0) + iff(AppOrigin == "External", 10, 0) + iff(FirstTimeApp, -10, 0)
+  | project AppName = substring(coalesce(AppName, Application), 0, 120), AppId, PriorityScore, NewIps, NewIpSignins, NewIpSuccess, NewCountries,
+      Countries, NewIpSample, Resources, UserAgents, BaselineSignins, BaselineIps, FirstTimeApp, PrivilegeLevel, AppOrigin,
+      Publisher = iff(isempty(Publisher), "(unverified or unknown)", Publisher), IsManagedIdentity, First, Last
+  | order by PriorityScore desc
+  | take 200

@@ -1,0 +1,29 @@
+id: container_hunt_cluster_activity
+title: Container hunt cluster activity in the last day
+description: 'First-step proactive hunt gate: identifiable Kubernetes clusters with CloudProcessEvents activity in the prior 24 hours. An empty or unknown-only result is a coverage gap, not a clean security verdict.'
+scenarios:
+- container
+- hunting
+entity_types:
+- cloud
+tables:
+- CloudProcessEvents
+default_hours: 24
+max_hours: 24
+params: {}
+kql: |-
+  CloudProcessEvents
+  | where Timestamp between ({start} .. {end})
+  | extend ClusterName = case(
+      isnotempty(AzureResourceId), extract(@"(?i)/(?:managedClusters|connectedClusters)/([^/]+)", 1, AzureResourceId),
+      isnotempty(AwsResourceName), extract(@"[^/]+$", 0, AwsResourceName),
+      isnotempty(GcpFullResourceName), extract(@"[^/]+$", 0, GcpFullResourceName),
+      "unknown"),
+    Platform = case(
+      AzureResourceId has "/managedClusters/", "AKS",
+      AzureResourceId has "/connectedClusters/", "Arc",
+      isnotempty(AwsResourceName), "EKS",
+      isnotempty(GcpFullResourceName), "GKE",
+      "Unknown")
+  | summarize Events = count(), FirstEvent = min(Timestamp), LastEvent = max(Timestamp) by ClusterName, Platform
+  | order by ClusterName asc

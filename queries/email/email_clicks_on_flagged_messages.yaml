@@ -1,0 +1,57 @@
+id: email_clicks_on_flagged_messages
+title: Safe Links clicks on messages that were flagged, removed by ZAP or clicked through a warning
+description: Safe Links clicks (email, Teams, Office apps) where the user clicked through a warning page, the click itself
+  carried a threat verdict, or the message was later flagged, moved or removed by ZAP or an admin. Allowed clicks on mail
+  that was removed afterwards mean a user may have reached the payload before the clean-up; pivot to the user's sign-ins
+  and devices around ClickTime.
+scenarios:
+- email
+- hunting
+entity_types:
+- user
+- url
+tables:
+- UrlClickEvents
+- EmailEvents
+- EmailPostDeliveryEvents
+default_hours: 168
+max_hours: 672
+params:
+  upns:
+    type: upn[]
+    required: false
+kql: |-
+  let clicks = UrlClickEvents
+      | where Timestamp between ({start} .. {end})
+      | where array_length({upns}) == 0 or AccountUpn in~ ({upns})
+      | project ClickTime = Timestamp, AccountUpn, Url, ClickAction = ActionType, IsClickedThrough, ClickThreat = ThreatTypes,
+          NetworkMessageId, Workload, IPAddress;
+  let msgIds = clicks | where isnotempty(NetworkMessageId) | distinct NetworkMessageId;
+  let mail = EmailEvents
+      | where Timestamp between (({start} - 2d) .. {end})
+      | where NetworkMessageId in (msgIds)
+      | summarize arg_max(Timestamp, SenderFromAddress, Subject, ThreatTypes, OriginalThreatTypes, LatestDeliveryAction,
+          LatestDeliveryLocation, DeliveryAction) by NetworkMessageId
+      | project-away Timestamp;
+  let post = EmailPostDeliveryEvents
+      | where Timestamp between ({start} .. {end})
+      | where NetworkMessageId in (msgIds)
+      | summarize PostActions = make_set(strcat(ActionType, " / ", Action, " / ", ActionTrigger, " / ", ActionResult), 5),
+          PostThreats = make_set(ThreatTypes, 3), FirstPostAction = min(Timestamp) by NetworkMessageId;
+  clicks
+  | join kind=leftouter mail on NetworkMessageId
+  | join kind=leftouter post on NetworkMessageId
+  | extend MailThreat = coalesce(ThreatTypes, OriginalThreatTypes)
+  | extend RemovedLater = isnotempty(FirstPostAction) or LatestDeliveryAction has_any ("Removed", "Blocked", "Quarantine")
+      or LatestDeliveryLocation has_any ("Quarantine", "Deleted", "Dropped")
+  | where IsClickedThrough or isnotempty(ClickThreat) or ClickAction != "ClickAllowed" or isnotempty(MailThreat) or RemovedLater
+  | summarize Clicks = count(), ClickActions = make_set(ClickAction, 5), ClickedThrough = countif(IsClickedThrough),
+      Urls = make_set(substring(Url, 0, 200), 5), ClickThreats = make_set(ClickThreat, 3), Ips = make_set(IPAddress, 5),
+      FirstClick = min(ClickTime), LastClick = max(ClickTime)
+      by AccountUpn, Workload, NetworkMessageId, Sender = SenderFromAddress, Subject = substring(Subject, 0, 150), MailThreat,
+      LatestDeliveryAction, LatestDeliveryLocation, PostActions = tostring(PostActions), FirstPostAction, RemovedLater
+  | extend AllowedBeforeRemoval = RemovedLater and set_has_element(ClickActions, "ClickAllowed")
+      and (isnull(FirstPostAction) or FirstClick < FirstPostAction)
+  | extend Score = ClickedThrough * 3 + toint(AllowedBeforeRemoval) * 3 + toint(isnotempty(MailThreat)) + toint(array_length(ClickThreats) > 0)
+  | order by Score desc, LastClick desc
+  | take 200

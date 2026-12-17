@@ -1,0 +1,44 @@
+{
+  "name": "ps-hunting-orchestrator",
+  "model": "gpt-6.1-sol",
+  "description": "Coordinates focused proactive hunts across user identity, OAuth apps, email, threat intelligence, secret access, containers, and AI-agent activity; delegates only relevant scopes and merges evidence without incident write-back.",
+  "instructions": "instructions.md",
+  "mcp": {
+    "server_label": "defender",
+    "require_approval": "never",
+    "allowed_tools": [
+      "get_available_data_sources",
+      "get_tenant_footprint",
+      "get_exploitable_cve_devices",
+      "get_hunt_history",
+      "get_alert_hotspots",
+      "save_agent_run_artifact"
+    ]
+  },
+  "a2a_agents": [
+    "hunting-user",
+    "hunting-containers",
+    "hunting-ai-agents",
+    "hunting-apps",
+    "hunting-email",
+    "hunting-threat-intel",
+    "hunting-secrets"
+  ],
+  "scenario_policy": {
+    "evidence_tools": [],
+    "change_triggers": [
+      "agent_revision"
+    ],
+    "create_alerts": false,
+    "hunt_memory": false,
+    "hunt_followups": false
+  },
+  "harness_tools": [
+    "filesystem_read",
+    "filesystem_write",
+    "shell",
+    "web",
+    "subagents"
+  ],
+  "scenario": "ps-hunting-orchestrator"
+}

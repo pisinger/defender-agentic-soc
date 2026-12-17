@@ -1,0 +1,50 @@
+id: network_tunnel_anonymizer_tools
+title: Tor, tunnelling and reverse-proxy tool network activity
+description: 'Network events from Tor clients, tunnelling and reverse-proxy tools (ngrok, cloudflared, chisel, frp, ligolo, gost,
+  plink, socat, netcat, mesh VPN clients) matched by file or original file name, SSH or plink with remote or dynamic port
+  forwarding, and public connections to Tor default ports. Grouped per device, category and process. Some tools have admin
+  use; unexpected devices or accounts are the leads.'
+scenarios:
+- network
+- hunting
+- device
+entity_types:
+- device
+- ip
+- domain
+tables:
+- DeviceNetworkEvents
+default_hours: 168
+max_hours: 720
+params:
+  devices:
+    type: device[]
+    required: false
+kql: |-
+  let tor = dynamic(["tor.exe", "tor", "obfs4proxy.exe", "obfs4proxy", "lyrebird.exe", "lyrebird", "snowflake-client.exe", "snowflake-client"]);
+  let tunnels = dynamic(["ngrok.exe", "ngrok", "cloudflared.exe", "cloudflared", "chisel.exe", "chisel", "frpc.exe", "frpc", "frps.exe", "frps",
+      "ligolo.exe", "ligolo-agent.exe", "ligolo-ng", "gost.exe", "gost", "plink.exe", "socat.exe", "socat", "ncat.exe", "ncat", "nc.exe", "nc",
+      "netcat", "nc64.exe", "revsocks.exe", "revsocks", "iox.exe", "iox", "bore.exe", "bore", "localtonet.exe", "pinggy.exe", "devtunnel.exe", "devtunnel"]);
+  let meshvpn = dynamic(["tailscale.exe", "tailscaled.exe", "tailscaled", "tailscale-ipn.exe", "zerotier-one_x64.exe", "zerotier-one", "netbird.exe", "netbird",
+      "psiphon3.exe", "psiphon-tunnel-core.exe", "proxifier.exe", "softether vpn client.exe", "vpnclient_x64.exe"]);
+  let torports = dynamic([9001, 9030, 9040, 9050, 9051, 9150, 9151]);
+  DeviceNetworkEvents
+  | where Timestamp between ({start} .. {end})
+  | where ActionType !in ("ListeningConnectionCreated", "DnsConnectionInspected")
+  | where array_length({devices}) == 0 or DeviceName in~ ({devices})
+  | extend Process = tolower(InitiatingProcessFileName), OriginalName = tolower(InitiatingProcessVersionInfoOriginalFileName), Cmd = tolower(InitiatingProcessCommandLine)
+  | extend Category = case(
+      Process in (tor) or OriginalName in (tor), "tor",
+      Process in (tunnels) or OriginalName in (tunnels), "tunnel",
+      Process in (meshvpn) or OriginalName in (meshvpn), "mesh-vpn-proxy",
+      Process in ("ssh.exe", "ssh", "plink.exe") and Cmd matches regex @"(^|\s)-[a-z]*[rd]\s*\d", "ssh-port-forward",
+      RemotePort in (torports) and RemoteIPType == "Public", "tor-port",
+      "")
+  | where isnotempty(Category)
+  | summarize Events = count(), Succeeded = countif(ActionType startswith "ConnectionSuccess" or ActionType == "InboundConnectionAccepted"), DistinctRemoteIPs = dcount(RemoteIP),
+      SampleRemotes = make_set(strcat(coalesce(RemoteUrl, RemoteIP), ":", RemotePort), 5), FolderPaths = make_set(InitiatingProcessFolderPath, 3),
+      Accounts = make_set(InitiatingProcessAccountName, 3), SampleCommands = make_set(substring(InitiatingProcessCommandLine, 0, 200), 3),
+      First = min(Timestamp), Last = max(Timestamp)
+      by DeviceName, Category, Process
+  | order by Category asc, Events desc
+  | take 200

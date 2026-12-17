@@ -1,0 +1,47 @@
+id: defender_admin_mdi_settings
+title: Defender for Identity settings changes
+description: Defender for Identity sensor activation, remediation action accounts, exclusions, notifications, thresholds and
+  other settings with result and description. Each change can produce two events. Adapted from pisinger/hunting defender-admin-audit-hunting.md
+  (query 8b).
+scenarios:
+- admin-audit
+entity_types: []
+tables:
+- CloudAppEvents
+- IdentityInfo
+default_hours: 168
+max_hours: 720
+params: {}
+kql: |-
+  let identities = IdentityInfo
+      | where Timestamp between (({end} - 30d) .. {end})
+      | summarize arg_max(Timestamp, AccountUpn, AccountDisplayName) by AccountObjectId
+      | project IdentityObjectId = AccountObjectId, IdentityUpn = AccountUpn, IdentityName = AccountDisplayName;
+  let admin = CloudAppEvents
+      | where Timestamp between ({start} .. {end})
+      | extend R = parse_json(RawEventData)
+      | extend Workload = tostring(R.Workload)
+      | where Workload in ("Microsoft365Defender", "MicrosoftDefenderForEndpoint", "MicrosoftDefenderExperts", "URBAC",
+          "MicrosoftDefenderForIdentity", "MicrosoftSecurityForAI")
+      | extend RawUser = tostring(R.UserId)
+      | extend ActorObjectId = coalesce(AccountObjectId, extract(@"/([0-9a-f]{{8}}-[0-9a-f-]{{27}})$", 1, RawUser),
+          extract(@"^([0-9a-f]{{8}}-[0-9a-f-]{{27}})$", 1, tostring(R.UserKey)))
+      | join kind=leftouter identities on $left.ActorObjectId == $right.IdentityObjectId
+      | extend ActorName = coalesce(AccountDisplayName, IdentityName, tostring(R.AppAccessContext.ClientAppName), RawUser, "(unknown)")
+      | extend ActorUpn = tolower(coalesce(iff(RawUser contains "@", RawUser, ""), IdentityUpn, iff(AccountId contains "@", AccountId, "")))
+      | extend Actor = coalesce(ActorUpn, ActorName)
+      | extend ActorKind = case(
+          ActorName startswith "API-App:" or ActorName startswith "Microsoft 365 Defender-" or ActorName =~ "system", "application",
+          toint(R.UserType) in (2, 7), "admin",
+          toint(R.UserType) in (5, 6), "application",
+          toint(R.UserType) == 4, "system",
+          toint(R.UserType) == 0, "user",
+          "other")
+      | extend Details = bag_remove_keys(R, dynamic(["CreationTime", "Id", "OrganizationId", "UserKey", "UserType", "Workload",
+          "RecordType", "ClientIP", "UserId", "Operation", "ActorContextId", "AppAccessContext"]))
+      | project Timestamp, ReportId, Workload, Operation = ActionType, Actor, ActorUpn, ActorName, ActorKind,
+          ActorObjectId, IPAddress, CountryCode, Details;
+  admin
+  | where Workload == "MicrosoftDefenderForIdentity"
+  | project Timestamp, Operation, Actor, ActorKind, IPAddress, Result = tostring(Details.ResultStatus), Description = tostring(Details.ResultDescription)
+  | order by Timestamp desc

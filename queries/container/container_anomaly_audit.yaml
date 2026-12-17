@@ -1,0 +1,74 @@
+id: container_anomaly_audit
+title: Kubernetes API anomalies (statistical)
+description: 'Tagged Kubernetes API audit outliers: CQ5_NewOps (user/resource/verb combinations in the last 24 hours of the
+  window never seen earlier in it) and CQ8_CrossNs (service accounts with 3+ successful calls into other namespaces). Anomalies
+  for analyst review. (CQ-Audit)'
+scenarios:
+- container
+entity_types:
+- cloud
+tables:
+- CloudAuditEvents
+default_hours: 168
+max_hours: 720
+params:
+  clusters:
+    type: text[]
+    required: false
+kql: |-
+  let Recent = {end} - 24h;
+  let AllAudit = CloudAuditEvents
+  | where Timestamp between ({start} .. {end})
+  | where DataSource in ("Azure Kubernetes Service", "Elastic Kubernetes Service", "Google Kubernetes Engine")
+  | extend AuditResourceId = coalesce(
+      tostring(RawEventData.AzureResourceId),
+      tostring(RawEventData.resourceId),
+      tostring(RawEventData.ResourceId),
+      tostring(RawEventData.ObjectRef.resourceId),
+      tostring(parse_json(tostring(AdditionalFields)).resourceId),
+      tostring(parse_json(tostring(AdditionalFields)).ResourceId))
+  | extend ClusterName = case(
+      AuditResourceId has "/managedClusters/", extract(@"(?i)/managedClusters/([^/]+)", 1, AuditResourceId),
+      AuditResourceId has "/connectedClusters/", extract(@"(?i)/connectedClusters/([^/]+)", 1, AuditResourceId),
+      isnotempty(AuditResourceId), extract(@"[^/]+$", 0, AuditResourceId),
+      "unknown"),
+      Platform = case(
+      DataSource == "Azure Kubernetes Service", "AKS",
+      DataSource == "Elastic Kubernetes Service", "EKS",
+      DataSource == "Google Kubernetes Engine", "GKE",
+      "Unknown")
+  | where array_length({clusters}) == 0 or ClusterName in~ ({clusters})
+  | extend Verb = coalesce(tostring(RawEventData.Verb), tostring(RawEventData.verb)),
+      Resource = coalesce(tostring(RawEventData.ObjectRef.resource), tostring(RawEventData.objectRef.resource)),
+      SubResource = coalesce(tostring(RawEventData.ObjectRef.subresource), tostring(RawEventData.objectRef.subresource)),
+      Namespace = coalesce(tostring(RawEventData.ObjectRef.namespace), tostring(RawEventData.objectRef.namespace)),
+      Name = coalesce(tostring(RawEventData.ObjectRef.name), tostring(RawEventData.objectRef.name)),
+      Username = coalesce(tostring(RawEventData.User.username), tostring(RawEventData.user.username)),
+      StatusCode = toint(coalesce(tostring(RawEventData.ResponseStatus.code), tostring(RawEventData.responseStatus.code)))
+  | extend TargetNamespace = Namespace;
+  let BaselineOps = AllAudit
+      | where Timestamp < Recent
+      | summarize BaselineCount = count() by Username, Resource, Verb;
+  let CQ5 = AllAudit
+      | where Timestamp >= Recent
+      | join kind=leftanti BaselineOps on Username, Resource, Verb
+      | summarize NewOpCount = count(), Namespaces = make_set(TargetNamespace, 5), ResourceNames = make_set(Name, 5),
+          FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by Username, Resource, Verb
+      | top 20 by NewOpCount desc
+      | extend QueryTag = "CQ5_NewOps";
+  let CQ8 = AllAudit
+      | where Username startswith "system:serviceaccount:"
+      | where StatusCode in (200, 201)
+      | extend HomeNamespace = extract("system:serviceaccount:([^:]+):", 1, Username)
+      | where isnotempty(HomeNamespace) and isnotempty(TargetNamespace)
+      | where HomeNamespace != TargetNamespace
+      | summarize CrossCallCount = count(), TargetResources = make_set(strcat(Resource, "/", Verb), 10),
+          TargetNamespaces = make_set(TargetNamespace, 10), FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+          by Username, HomeNamespace
+      | where CrossCallCount >= 3
+      | top 10 by CrossCallCount desc
+      | extend QueryTag = "CQ8_CrossNs";
+  union CQ5, CQ8
+  | project QueryTag, Username, Resource, Verb, NewOpCount, Namespaces, ResourceNames, HomeNamespace, CrossCallCount,
+      TargetResources, TargetNamespaces, FirstSeen, LastSeen
+  | take 60

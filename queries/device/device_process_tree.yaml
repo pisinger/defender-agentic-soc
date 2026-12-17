@@ -1,0 +1,36 @@
+id: device_process_tree
+title: Process tree around files or hashes
+description: Process creations on the devices that involve the given file names or SHA256 hashes (as process or parent), with
+  parent, grandparent, command lines, account and integrity level. Use a narrow window around the alert.
+scenarios:
+- device
+- incident
+entity_types:
+- device
+- file
+tables:
+- DeviceProcessEvents
+default_hours: 4
+max_hours: 48
+params:
+  device_names:
+    type: device[]
+    required: true
+  file_names:
+    type: text[]
+    required: false
+  sha256:
+    type: sha256[]
+    required: false
+require_any:
+- file_names
+- sha256
+kql: |-
+  DeviceProcessEvents
+  | where Timestamp between ({start} .. {end})
+  | where DeviceName has_any ({device_names})
+  | where FileName in~ ({file_names}) or InitiatingProcessFileName in~ ({file_names}) or SHA256 in~ ({sha256}) or InitiatingProcessSHA256 in~ ({sha256})
+  | project Timestamp, DeviceName, AccountName, ProcessIntegrityLevel, GrandParent = InitiatingProcessParentFileName,
+      Parent = InitiatingProcessFileName, ParentCommandLine = InitiatingProcessCommandLine, FileName, ProcessCommandLine, SHA256
+  | order by Timestamp asc
+  | take 100

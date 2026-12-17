@@ -1,0 +1,69 @@
+id: container_dns_anomalies
+title: Suspicious and exfiltration-like DNS in a cluster
+description: 'CloudDnsEvents requests in three categories: Suspicious (mining pools, Tor, free TLDs, cloud metadata endpoints,
+  dynamic DNS), Exfiltration (names over 60 characters or more than 5 dots, up to 50) and Overview (top_n pods by query volume
+  with unique domains and top domains). (MQ2, replaces Q9, Q10, Q19)'
+scenarios:
+- container
+entity_types:
+- cloud
+tables:
+- CloudDnsEvents
+default_hours: 168
+max_hours: 720
+params:
+  clusters:
+    type: text[]
+    required: false
+  namespaces:
+    type: text[]
+    required: false
+  pods:
+    type: text[]
+    required: false
+  top_n:
+    type: int
+    required: false
+    default: 20
+    min: 1
+    max: 100
+kql: |-
+  let AllDns = CloudDnsEvents
+  | where Timestamp between ({start} .. {end})
+  | where EventSubType == "R"
+  | extend ClusterName = case(
+      isnotempty(AzureResourceId), extract(@"(?i)/(?:managedClusters|connectedClusters)/([^/]+)", 1, AzureResourceId),
+      isnotempty(AwsResourceName), extract(@"[^/]+$", 0, AwsResourceName),
+      isnotempty(GcpFullResourceName), extract(@"[^/]+$", 0, GcpFullResourceName),
+      "unknown"),
+      Platform = case(
+      AzureResourceId has "/managedClusters/", "AKS",
+      AzureResourceId has "/connectedClusters/", "Arc",
+      isnotempty(AwsResourceName), "EKS",
+      isnotempty(GcpFullResourceName), "GKE",
+      "Unknown")
+  | where array_length({clusters}) == 0 or ClusterName in~ ({clusters})
+  | where array_length({namespaces}) == 0 or KubernetesNamespace in~ ({namespaces})
+  | where array_length({pods}) == 0 or KubernetesPodName in~ ({pods})
+  ;
+  let SuspiciousDns = AllDns
+  | where DnsQuery has_any ("pool.", "mining.", "miner.", "stratum.", "xmr.", "monero.", "nicehash.", "2miners.", "f2pool.",
+      "ethermine.", "nanopool.", "hashvault.", "minexmr.", ".onion.", ".tor2web.", ".tk", ".ml", ".ga", ".cf",
+      "metadata.google.internal", "169.254.169.254", "duckdns.org", "no-ip.", "dynu.com", "hopto.org", "zapto.org", "ddns.net")
+  | project Timestamp, ClusterName, KubernetesNamespace, KubernetesPodName, ContainerName, ProcessName, DnsQuery,
+      DnsQueryTypeName, DnsResponseCodeName, ImageName, Category = "Suspicious"
+  | take 100;
+  let DnsExfil = AllDns
+  | extend DnsQueryLength = strlen(DnsQuery), SubdomainCount = countof(DnsQuery, ".")
+  | where DnsQueryLength > 60 or SubdomainCount > 5
+  | project Timestamp, ClusterName, KubernetesNamespace, KubernetesPodName, ContainerName, ProcessName, DnsQuery,
+      DnsQueryTypeName, DnsQueryLength, SubdomainCount, Category = "Exfiltration"
+  | sort by DnsQueryLength desc
+  | take 50;
+  let DnsOverview = AllDns
+  | summarize TotalQueries = count(), UniqueDomains = dcount(DnsQuery), TopDomains = make_set(DnsQuery, 10),
+      UniqueQueryTypes = make_set(DnsQueryTypeName, 5) by ClusterName, KubernetesNamespace, KubernetesPodName
+  | sort by TotalQueries desc
+  | take {top_n}
+  | extend Category = "Overview";
+  union SuspiciousDns, DnsExfil, DnsOverview

@@ -1,0 +1,65 @@
+id: cloud_rg_recommendations
+title: Unhealthy Defender for Cloud recommendations in one Azure resource group
+description: 'Unhealthy recommendations (ExposureRecommendations, latest snapshot per recommendation and resource) for resources
+  whose ARM ID starts with /subscriptions/<subscription_id>/resourcegroups/<resource_group>/: one row per recommendation with
+  severity, contextual risk level and risk factors (for example ''Exposure to the Internet''), security issue (NetworkAccessPolicy,
+  UnauthenticatedAccess, Authentication, DataEncryptionAtRest, Vulnerability ...), categories, finding type, source product,
+  affected count, affected resources and types, MITRE tactics and a short plain-text remediation. Package-level vulnerability
+  findings are folded into one row (''Software with known vulnerabilities needs updates'', Findings = count, Examples = up
+  to 5 package findings) so misconfigurations are not crowded out. Public storage, missing NSG, open management ports and
+  missing private endpoints show up here. AssessedResources / HealthyAssessments give coverage: AssessedResources 0 = the
+  group is not assessed, not ''no findings''. Top N, highest risk and severity first.'
+scenarios:
+- cloud-posture
+entity_types:
+- cloud
+tables:
+- ExposureRecommendations
+default_hours: 168
+max_hours: 720
+params:
+  subscription_id:
+    type: guid
+    required: true
+  resource_group:
+    type: text
+    required: true
+  top:
+    type: int
+    required: false
+    default: 40
+    min: 1
+    max: 100
+kql: |-
+  let RgPrefix = tolower(strcat("/subscriptions/", {subscription_id}, "/resourcegroups/", {resource_group}, "/"));
+  let RgArm = substring(RgPrefix, 0, strlen(RgPrefix) - 1);
+  let Latest = materialize(ExposureRecommendations
+      | extend Timestamp = ReportTime
+      | where Timestamp between ({start} .. {end})
+      | extend AssetArm = tolower(AssetId)
+      | where AssetArm startswith RgPrefix
+      | summarize arg_max(Timestamp, *) by AssessmentKey, AssetArm);
+  let Assessed = toscalar(Latest | summarize dcount(AssetArm));
+  let Healthy = toscalar(Latest | where StatusCode == "Healthy" | count);
+  Latest
+  | where StatusCode == "Unhealthy"
+  | extend RiskLevel = tostring(AdditionalFields.Risk.level), SecurityIssue = tostring(AdditionalFields.SecurityIssue)
+  | extend RiskRank = case(RiskLevel == "Critical", 4, RiskLevel == "High", 3, RiskLevel == "Medium", 2, RiskLevel == "Low", 1, 0),
+      SevRank = case(Severity == "Critical", 4, Severity == "High", 3, Severity == "Medium", 2, Severity == "Low", 1, 0)
+  | extend IsVuln = FindingType == "Vulnerabilities"
+  | extend Recommendation = iff(IsVuln, "Software with known vulnerabilities needs updates", Title)
+  | mv-expand RiskFactor = iff(array_length(AdditionalFields.Risk.riskFactors) > 0, AdditionalFields.Risk.riskFactors, dynamic([""])) to typeof(string)
+  | summarize AffectedCount = dcount(AssetArm), AffectedResources = make_set(AssetName, 10), AffectedTypes = make_set(AssetType, 5),
+      RiskRank = max(RiskRank), SevRank = max(SevRank), RiskFactors = make_set_if(RiskFactor, isnotempty(RiskFactor), 8),
+      Findings = dcount(AssessmentKey), Examples = make_set_if(Title, IsVuln, 5),
+      Categories = take_any(tostring(AdditionalFields.Categories)), MitreTactics = take_any(MitreTactics),
+      Remediation = take_any(substring(trim(@"\s+", replace_regex(RemediationSteps, @"<[^>]+>|&[a-z]+;", " ")), 0, 300)),
+      LastReport = max(Timestamp)
+      by Recommendation, SecurityIssue, FindingType, Source = ProductName
+  | extend Severity = case(SevRank == 4, "Critical", SevRank == 3, "High", SevRank == 2, "Medium", SevRank == 1, "Low", ""),
+      RiskLevel = case(RiskRank == 4, "Critical", RiskRank == 3, "High", RiskRank == 2, "Medium", RiskRank == 1, "Low", ""),
+      AssessedResources = Assessed, HealthyAssessments = Healthy
+  | sort by RiskRank desc, SevRank desc, AffectedCount desc
+  | take {top}
+  | project Recommendation, Severity, RiskLevel, RiskFactors, SecurityIssue, Categories, FindingType, Source, AffectedCount, AffectedResources,
+      AffectedTypes, Findings, Examples, MitreTactics, Remediation, LastReport, AssessedResources, HealthyAssessments

@@ -1,0 +1,125 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1362" viewBox="0 0 1600 1362" role="img" aria-labelledby="title desc">
+  <title id="title">Defender Agentic SOC repository structure</title>
+  <desc id="desc">Directory tree of the repository's source folders and key files, with the purpose of each: agents, campaign manifests, docs, Jobs functions, Bicep infrastructure, the Defender MCP server, hunting queries, scripts, tools and GitHub workflows.</desc>
+  <style>
+    text { font-family: "Segoe UI", "DejaVu Sans", Arial, sans-serif; fill: #172b3d; }
+    .title { font-size: 30px; font-weight: 700; }
+    .subtitle { font-size: 16px; fill: #53697b; }
+    .label { font-size: 12.5px; font-weight: 700; letter-spacing: 1.4px; fill: #6b7c90; }
+    .tree { font-family: "Cascadia Code", Consolas, "DejaVu Sans Mono", "Liberation Mono", monospace; font-size: 16px; white-space: pre; }
+    .root { font-weight: 700; fill: #137c8b; }
+    .head { font-weight: 700; }
+    .sub { fill: #31465f; }
+    .purpose { font-size: 15px; font-weight: 600; fill: #23384f; }
+    .detail { font-size: 14.5px; fill: #4a5e75; }
+    .file { font-family: "Cascadia Code", Consolas, "DejaVu Sans Mono", "Liberation Mono", monospace; font-size: 15px; fill: #31465f; white-space: pre; }
+    .note { font-size: 13.5px; fill: #6b7c90; }
+  </style>
+  <rect width="1600" height="1362" fill="#ffffff"/>
+  <rect width="1600" height="6" fill="#137c8b"/>
+  <text x="64" y="62" class="title">Repository structure</text>
+  <text x="64" y="92" class="subtitle">Source folders and key files, and what each one is responsible for.</text>
+  <line x1="64" y1="114" x2="1536" y2="114" stroke="#dce4ec"/>
+  <text x="64" y="146" class="label">DIRECTORY TREE</text>
+  <text x="820" y="146" class="label">PURPOSE</text>
+  <text x="64" y="170" class="tree root">defender-agentic-soc/</text>
+  <rect x="40" y="185" width="1520" height="180" fill="#f5f2fc"/>
+  <rect x="40" y="185" width="4" height="180" fill="#6a4fc4"/>
+  <text x="64" y="206" class="tree head" fill="#6a4fc4">├── agents/</text>
+  <text x="820" y="206" class="purpose">Foundry agents: instructions.md and agent.json per folder.</text>
+  <text x="64" y="236" class="tree sub">│   ├── _shared/</text>
+  <text x="820" y="236" class="detail">Guardrails, memory rules and output contracts every agent includes.</text>
+  <text x="64" y="266" class="tree sub">│   ├── _template/</text>
+  <text x="820" y="266" class="detail">Starting point for a new agent; never deployed.</text>
+  <text x="64" y="296" class="tree sub">│   ├── orchestrator/ · orchestrator-copilot/</text>
+  <text x="820" y="296" class="detail">Incident orchestrators; delegate to specialists over A2A.</text>
+  <text x="64" y="326" class="tree sub">│   ├── hunting-orchestrator/</text>
+  <text x="820" y="326" class="detail">Coordinates read-only specialist hunts.</text>
+  <text x="64" y="356" class="tree sub">│   └── 22 specialist folders</text>
+  <text x="820" y="356" class="detail">Investigation, hunting, inventory, CVE, admin audit, run health.</text>
+  <line x1="40" y1="365" x2="1560" y2="365" stroke="#ffffff" stroke-width="2"/>
+  <rect x="40" y="365" width="1520" height="30" fill="#f4f1fb"/>
+  <rect x="40" y="365" width="4" height="30" fill="#6b4fbb"/>
+  <text x="64" y="386" class="tree head" fill="#6b4fbb">├── campaigns/</text>
+  <text x="820" y="386" class="purpose">Temporary hunt campaign manifests, one JSON file per campaign.</text>
+  <line x1="40" y1="395" x2="1560" y2="395" stroke="#ffffff" stroke-width="2"/>
+  <rect x="40" y="395" width="1520" height="30" fill="#f0f6fa"/>
+  <rect x="40" y="395" width="4" height="30" fill="#2479a8"/>
+  <text x="64" y="416" class="tree head" fill="#2479a8">├── docs/</text>
+  <text x="820" y="416" class="purpose">Architecture, deployment, tools-and-agents guides and diagrams.</text>
+  <line x1="40" y1="425" x2="1560" y2="425" stroke="#ffffff" stroke-width="2"/>
+  <rect x="40" y="425" width="1520" height="60" fill="#fcf6ec"/>
+  <rect x="40" y="425" width="4" height="60" fill="#b5761a"/>
+  <text x="64" y="446" class="tree head" fill="#b5761a">├── functions/</text>
+  <text x="820" y="446" class="purpose">Jobs Function App.</text>
+  <text x="64" y="476" class="tree sub">│   └── defender_jobs/</text>
+  <text x="820" y="476" class="detail">Incident dispatch, scheduled hunts, follow-ups.</text>
+  <line x1="40" y1="485" x2="1560" y2="485" stroke="#ffffff" stroke-width="2"/>
+  <rect x="40" y="485" width="1520" height="210" fill="#fbf1ec"/>
+  <rect x="40" y="485" width="4" height="210" fill="#b85a35"/>
+  <text x="64" y="506" class="tree head" fill="#b85a35">├── infra/</text>
+  <text x="820" y="506" class="purpose">Bicep; main.bicep composes one module folder per area.</text>
+  <text x="64" y="536" class="tree sub">│   ├── foundry/ · foundry-models/ · foundry-project/</text>
+  <text x="820" y="536" class="detail">Foundry account, model deployments, manifest-derived connections.</text>
+  <text x="64" y="566" class="tree sub">│   ├── foundry-rai/</text>
+  <text x="820" y="566" class="detail">RAI and egress policy, separate from model deployments.</text>
+  <text x="64" y="596" class="tree sub">│   ├── function-mcp/ · function-dispatcher/</text>
+  <text x="820" y="596" class="detail">MCP and Jobs Function Apps.</text>
+  <text x="64" y="626" class="tree sub">│   ├── keyvault/ · postgres/ · storage/ · monitoring/</text>
+  <text x="820" y="626" class="detail">Secrets, Entra-only state DB, storage, telemetry.</text>
+  <text x="64" y="656" class="tree sub">│   ├── logicapp/</text>
+  <text x="820" y="656" class="detail">Optional human-approved incident workflows.</text>
+  <text x="64" y="686" class="tree sub">│   └── main.bicep · Wait-McpRollout.ps1</text>
+  <text x="820" y="686" class="detail">Entry point; MCP rollout check after deployment.</text>
+  <line x1="40" y1="695" x2="1560" y2="695" stroke="#ffffff" stroke-width="2"/>
+  <rect x="40" y="695" width="1520" height="180" fill="#eef7f6"/>
+  <rect x="40" y="695" width="4" height="180" fill="#13807c"/>
+  <text x="64" y="716" class="tree head" fill="#13807c">├── mcp/</text>
+  <text x="820" y="716" class="purpose">Azure Functions MCP server shared by all agents.</text>
+  <text x="64" y="746" class="tree sub">│   └── defender/</text>
+  <text x="820" y="746" class="detail">Function App code; queries/ holds the generated catalog.</text>
+  <text x="64" y="776" class="tree sub">│       ├── function_app.py</text>
+  <text x="820" y="776" class="detail">Tool schemas and handlers (TOOLS, HANDLERS), argument validation.</text>
+  <text x="64" y="806" class="tree sub">│       ├── shared_state.py</text>
+  <text x="820" y="806" class="detail">PostgreSQL memory, caches, leases, retention.</text>
+  <text x="64" y="836" class="tree sub">│       ├── scenarios.py</text>
+  <text x="820" y="836" class="detail">Evidence requirements, rerun and write policies.</text>
+  <text x="64" y="866" class="tree sub">│       └── schema_migrations.py · schema_version.py</text>
+  <text x="820" y="866" class="detail">Numbered schema migrations and expected version.</text>
+  <line x1="40" y1="875" x2="1560" y2="875" stroke="#ffffff" stroke-width="2"/>
+  <rect x="40" y="875" width="1520" height="120" fill="#eff7f1"/>
+  <rect x="40" y="875" width="4" height="120" fill="#2f7d47"/>
+  <text x="64" y="896" class="tree head" fill="#2f7d47">├── queries/</text>
+  <text x="820" y="896" class="purpose">Named hunting queries, one YAML file per query ID.</text>
+  <text x="64" y="926" class="tree sub">│   ├── admin/ · agent/ · app/ · cloud/ · container/</text>
+  <text x="820" y="926" class="detail">Grouped by domain; IDs unique across folders.</text>
+  <text x="64" y="956" class="tree sub">│   ├── data/ · detection/ · device/ · email/</text>
+  <text x="64" y="986" class="tree sub">│   └── exposure/ · ioc/ · network/ · system/ · user/</text>
+  <line x1="40" y1="995" x2="1560" y2="995" stroke="#ffffff" stroke-width="2"/>
+  <rect x="40" y="995" width="1520" height="30" fill="#fbf0f2"/>
+  <rect x="40" y="995" width="4" height="30" fill="#b4475f"/>
+  <text x="64" y="1016" class="tree head" fill="#b4475f">├── scripts/</text>
+  <text x="820" y="1016" class="purpose">Deployment, campaign sync, permissions, emergency block, teardown.</text>
+  <line x1="40" y1="1025" x2="1560" y2="1025" stroke="#ffffff" stroke-width="2"/>
+  <rect x="40" y="1025" width="1520" height="30" fill="#f0f3f8"/>
+  <rect x="40" y="1025" width="4" height="30" fill="#4a6797"/>
+  <text x="64" y="1046" class="tree head" fill="#4a6797">├── tools/</text>
+  <text x="820" y="1046" class="purpose">Query catalog build and validation, MCP contract checks, packaging.</text>
+  <line x1="40" y1="1055" x2="1560" y2="1055" stroke="#ffffff" stroke-width="2"/>
+  <rect x="40" y="1055" width="1520" height="60" fill="#f4f1f9"/>
+  <rect x="40" y="1055" width="4" height="60" fill="#6d4fa3"/>
+  <text x="64" y="1076" class="tree head" fill="#6d4fa3">└── .github/</text>
+  <text x="820" y="1076" class="purpose">Copilot pointer to AGENTS.md, Dependabot.</text>
+  <text x="64" y="1106" class="tree sub">    └── workflows/</text>
+  <text x="820" y="1106" class="detail">ci.yml, codeql.yml, security-devops.yml.</text>
+  <line x1="40" y1="1115" x2="1560" y2="1115" stroke="#ffffff" stroke-width="2"/>
+  <line x1="64" y1="1144" x2="1536" y2="1144" stroke="#dce4ec"/>
+  <text x="64" y="1182" class="label">ROOT FILES</text>
+  <text x="64" y="1218" class="file">README.md</text><text x="314" y="1218" class="detail">Public entry point.</text>
+  <text x="820" y="1218" class="file">AGENTS.md</text><text x="1070" y="1218" class="detail">Coding-agent instructions; CLAUDE.md points here.</text>
+  <text x="64" y="1248" class="file">deployment.env.example</text><text x="314" y="1248" class="detail">Template for the ignored deployment.env.</text>
+  <text x="820" y="1248" class="file">FUNCTION_SETTINGS.md</text><text x="1070" y="1248" class="detail">Function App settings reference.</text>
+  <text x="64" y="1278" class="file">PERMISSIONS.md</text><text x="314" y="1278" class="detail">Operator rights for deployment and Graph roles.</text>
+  <text x="820" y="1278" class="file">LICENSE</text><text x="1070" y="1278" class="detail">License terms.</text>
+  <text x="64" y="1322" class="note">Omitted: generated query catalog (mcp/defender/queries/), local settings, caches and ignored operational data.</text>
+</svg>

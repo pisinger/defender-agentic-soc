@@ -1,0 +1,44 @@
+id: device_encoded_powershell
+title: Encoded and obfuscated PowerShell with decoded content
+description: 'PowerShell runs with -EncodedCommand (decoded from UTF-16 Base64) or inline obfuscation (FromBase64String, -bxor,
+  [char] arrays, compression streams), flagged for download, in-memory execution, AMSI bypass and reflection keywords, with
+  the number of devices running the same decoded command. Commands seen on many devices are usually management tooling;
+  rare flagged commands are the leads.'
+scenarios:
+- device
+- hunting
+entity_types:
+- device
+tables:
+- DeviceProcessEvents
+default_hours: 168
+max_hours: 720
+params:
+  devices:
+    type: device[]
+    required: false
+kql: |-
+  DeviceProcessEvents
+  | where Timestamp between ({start} .. {end})
+  | where array_length({devices}) == 0 or DeviceName has_any ({devices})
+  | where FileName in~ ("powershell.exe", "pwsh.exe", "powershell_ise.exe")
+  | where ProcessCommandLine matches regex @"(?i)\s[-/]e[a-z]*\s+[A-Za-z0-9+/=]{{20,}}"
+      or ProcessCommandLine has_any ("FromBase64String", "-bxor", "[char]", "GzipStream", "DeflateStream", "[Convert]::", "-join")
+  | extend B64 = extract(@"(?i)\s[-/]e[a-z]*\s+([A-Za-z0-9+/=]{{20,}})", 1, ProcessCommandLine)
+  | extend Decoded = iff(isnotempty(B64), replace_regex(base64_decode_tostring(B64), @"\x00", ""), "")
+  | extend Content = tolower(iff(isnotempty(Decoded), Decoded, ProcessCommandLine))
+  | extend Flags = set_difference(pack_array(
+      iff(Content has_any ("downloadstring", "downloadfile", "downloaddata", "net.webclient", "invoke-webrequest", "iwr ", "start-bitstransfer", "invoke-restmethod"), "download", ""),
+      iff(Content has_any ("iex", "invoke-expression", "scriptblock]::create", "|iex", "| iex"), "in-memory execution", ""),
+      iff(Content has_any ("amsiutils", "amsiinitfailed", "amsi.dll", "amsiscanbuffer"), "AMSI bypass", ""),
+      iff(Content has_any ("reflection.assembly", "virtualalloc", "getprocaddress", "marshal]::copy", "add-type"), "reflection/injection", ""),
+      iff(Content has_any ("frombase64string", "gzipstream", "deflatestream", "-bxor"), "nested decoding", ""),
+      iff(Content has_any ("-windowstyle hidden", "-w hidden", "-nop", "-noprofile", "bypass"), "stealth flags", "")), dynamic([""]))
+  | summarize Executions = count(), Devices = dcount(DeviceId), DeviceNames = make_set(DeviceName, 5), Accounts = make_set(AccountName, 5),
+      Parents = make_set(InitiatingProcessFileName, 5), Flags = make_set(Flags, 6), SampleCommand = take_any(substring(ProcessCommandLine, 0, 300)),
+      First = min(Timestamp), Last = max(Timestamp)
+      by Encoded = isnotempty(B64), DecodedPreview = substring(coalesce(Decoded, ""), 0, 500), CommandKey = hash_sha256(iff(isnotempty(Decoded), Decoded, ProcessCommandLine))
+  | extend FlagCount = array_length(Flags)
+  | project-away CommandKey
+  | order by FlagCount desc, Devices asc, Executions desc
+  | take 150

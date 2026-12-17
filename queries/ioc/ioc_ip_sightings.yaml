@@ -1,0 +1,93 @@
+id: ioc_ip_sightings
+title: Sightings of IP addresses across endpoint, identity, cloud app and email tables
+description: One row per supplied IP, source table and entity (device, user, service principal, mailbox or cloud account) with
+  hit count, first and last time and short context (action, process, port, application), plus per-IP totals. Covers device
+  network and logon events, Entra user and service principal sign-ins, Defender for Identity logons, cloud app and cloud audit
+  events, sender IPs of email and the client IP of Safe Links clicks. IPv4-mapped IPv6 forms are matched too. A hit on a
+  shared, CDN, VPN or cloud-provider IP is common and needs corroboration; alerts that already name the IP are in
+  ioc_indicator_alert_overlap.
+scenarios:
+- ioc
+- incident
+- hunting
+entity_types:
+- ip
+- device
+- user
+tables:
+- DeviceNetworkEvents
+- DeviceLogonEvents
+- EntraIdSignInEvents
+- EntraIdSpnSignInEvents
+- IdentityLogonEvents
+- CloudAppEvents
+- CloudAuditEvents
+- EmailEvents
+- UrlClickEvents
+default_hours: 168
+max_hours: 720
+params:
+  ips:
+    type: ip[]
+    required: true
+kql: |-
+  let ipList = toscalar(print v = {ips} | mv-expand v to typeof(string) | summarize make_set(tolower(v)));
+  let ipMapped = toscalar(print v = {ips} | mv-expand v to typeof(string) | summarize make_set(strcat("::ffff:", tolower(v))));
+  let norm = (ip: string) {{ replace_string(tolower(ip), "::ffff:", "") }};
+  let sightings = union
+      (DeviceNetworkEvents
+      | where Timestamp between ({start} .. {end})
+      | where RemoteIP in~ (ipList) or RemoteIP in~ (ipMapped) or LocalIP in~ (ipList) or LocalIP in~ (ipMapped)
+      | extend RemoteMatch = norm(RemoteIP) in (ipList)
+      | project Timestamp, Indicator = iff(RemoteMatch, norm(RemoteIP), norm(LocalIP)), SourceTable = "DeviceNetworkEvents",
+          EntityType = "device", Entity = DeviceName,
+          Context = strcat(ActionType, iff(RemoteMatch, " remote:", " local:"), iff(RemoteMatch, RemotePort, LocalPort), " by ", InitiatingProcessFileName)),
+      (DeviceLogonEvents
+      | where Timestamp between ({start} .. {end})
+      | where RemoteIP in~ (ipList) or RemoteIP in~ (ipMapped)
+      | project Timestamp, Indicator = norm(RemoteIP), SourceTable = "DeviceLogonEvents", EntityType = "device", Entity = DeviceName,
+          Context = strcat(ActionType, " ", LogonType, " as ", AccountDomain, "\\", AccountName)),
+      (EntraIdSignInEvents
+      | where Timestamp between ({start} .. {end})
+      | where IPAddress in~ (ipList)
+      | project Timestamp, Indicator = tolower(IPAddress), SourceTable = "EntraIdSignInEvents", EntityType = "user", Entity = AccountUpn,
+          Context = strcat(Application, " error ", ErrorCode, " ", Country)),
+      (EntraIdSpnSignInEvents
+      | where Timestamp between ({start} .. {end})
+      | where IPAddress in~ (ipList)
+      | project Timestamp, Indicator = tolower(IPAddress), SourceTable = "EntraIdSpnSignInEvents", EntityType = "service_principal",
+          Entity = ServicePrincipalName, Context = strcat("to ", ResourceDisplayName, " error ", ErrorCode, iff(IsManagedIdentity, " (managed identity)", ""))),
+      (IdentityLogonEvents
+      | where Timestamp between ({start} .. {end})
+      | where IPAddress in~ (ipList) or IPAddress in~ (ipMapped)
+      | project Timestamp, Indicator = norm(IPAddress), SourceTable = "IdentityLogonEvents", EntityType = "user",
+          Entity = coalesce(AccountUpn, AccountName), Context = strcat(Application, ": ", ActionType, " ", Protocol, " ", LogonType)),
+      (CloudAppEvents
+      | where Timestamp between ({start} .. {end})
+      | where IPAddress in~ (ipList)
+      | project Timestamp, Indicator = tolower(IPAddress), SourceTable = "CloudAppEvents", EntityType = "user",
+          Entity = coalesce(tostring(RawEventData.UserId), AccountDisplayName, AccountObjectId), Context = strcat(Application, ": ", ActionType)),
+      (CloudAuditEvents
+      | where Timestamp between ({start} .. {end})
+      | where IPAddress in~ (ipList)
+      | project Timestamp, Indicator = tolower(IPAddress), SourceTable = "CloudAuditEvents", EntityType = "cloud", Entity = Account,
+          Context = strcat(DataSource, ": ", OperationName)),
+      (EmailEvents
+      | where Timestamp between ({start} .. {end})
+      | where SenderIPv4 in (ipList) or SenderIPv6 in~ (ipList)
+      | project Timestamp, Indicator = tolower(coalesce(SenderIPv4, SenderIPv6)), SourceTable = "EmailEvents", EntityType = "mailbox",
+          Entity = RecipientEmailAddress, Context = strcat(EmailDirection, " from ", SenderFromAddress, ", ", DeliveryAction)),
+      (UrlClickEvents
+      | where Timestamp between ({start} .. {end})
+      | where IPAddress in~ (ipList)
+      | project Timestamp, Indicator = tolower(IPAddress), SourceTable = "UrlClickEvents", EntityType = "user", Entity = AccountUpn,
+          Context = strcat("click ", ActionType, " in ", Workload));
+  let s = materialize(sightings
+      | extend Entity = iff(isempty(Entity), "(unknown)", Entity)
+      | summarize Hits = count(), FirstSeen = min(Timestamp), LastSeen = max(Timestamp), Context = make_set(substring(Context, 0, 120), 5)
+          by Indicator, SourceTable, EntityType, Entity);
+  s
+  | join kind=inner (s | summarize IndicatorHits = sum(Hits), IndicatorEntities = dcount(Entity), IndicatorTables = dcount(SourceTable) by Indicator) on Indicator
+  | project Indicator, IndicatorHits, IndicatorEntities, IndicatorTables, SourceTable, EntityType, Entity, Hits, FirstSeen, LastSeen, Context
+  | order by IndicatorHits desc, Indicator asc, Hits desc
+  | take 500

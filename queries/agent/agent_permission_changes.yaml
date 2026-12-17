@@ -1,0 +1,30 @@
+id: agent_permission_changes
+title: Lifecycle and permission changes for agents
+description: 'Audit events whose payload contains the agent identity or agent user IDs: service principal and user creation,
+  sponsors, group memberships, app role assignments (with the permission name and who granted it), and Azure role assignment
+  writes (with scope). (Q11, Q12, Q13)'
+scenarios:
+- agent
+entity_types:
+- agent
+tables:
+- CloudAppEvents
+default_hours: 720
+max_hours: 720
+params:
+  identity_ids:
+    type: guid[]
+    required: true
+kql: |-
+  CloudAppEvents
+  | where Timestamp between ({start} .. {end})
+  | where ActionType in ("Add service principal.", "Add user.", "Add user sponsor.", "Add app role assignment to service principal.",
+      "Add member to group.", "Write RoleAssignments", "Consent to application.", "Add delegated permission grant.")
+  | where RawEventData has_any ({identity_ids})
+  | extend R = parse_json(RawEventData)
+  | mv-apply m = R.ModifiedProperties on (summarize Props = make_bag(bag_pack(tostring(m.Name), tostring(m.NewValue))))
+  | extend Permission = tostring(Props["AppRole.Value"]),
+      Scope = tostring(split(tostring(parse_json(tostring(R.authorization)).scope), "/providers/Microsoft.Authorization")[0])
+  | project Timestamp, ActionType, Actor = AccountDisplayName, Permission, Scope
+  | order by Timestamp asc
+  | take 100

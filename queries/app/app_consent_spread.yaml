@@ -1,0 +1,73 @@
+id: app_consent_spread
+title: Apps receiving consent from many users (illicit consent pattern)
+description: App-centric view of OAuth consent grants (CloudAppEvents) in the window, per application with the number of
+  distinct consenting users, whether the app had no consent in the preceding baseline, granted scopes, admin consent, and
+  the app's publisher and privilege from OAuthAppInfo. Several users consenting to a new, unverified app with mail or file
+  scopes in a short time is the illicit consent grant pattern. Complements the user-centric user_oauth_consent_grants.
+scenarios:
+- app
+- hunting
+entity_types:
+- app
+- user
+tables:
+- CloudAppEvents
+- OAuthAppInfo
+default_hours: 168
+max_hours: 720
+params:
+  app_ids:
+    type: guid[]
+    required: false
+  min_users:
+    type: int
+    required: false
+    default: 1
+    min: 1
+    max: 100
+  baseline_days:
+    type: int
+    required: false
+    default: 14
+    min: 1
+    max: 23
+kql: |-
+  let Consents = CloudAppEvents
+      | where Timestamp between (({start} - {baseline_days} * 1d) .. {end})
+      | where ActionType in ("Consent to application.", "Add delegated permission grant.", "Add app role assignment to service principal.")
+      | extend R = parse_json(RawEventData)
+      | extend Mods = tostring(R.ModifiedProperties)
+      | extend AppId = tolower(extract(@'AppId[^0-9a-fA-F]+([0-9a-fA-F]{{8}}-[0-9a-fA-F]{{4}}-[0-9a-fA-F]{{4}}-[0-9a-fA-F]{{4}}-[0-9a-fA-F]{{12}})', 1, tostring(R.ExtendedProperties))),
+          ObjId = tolower(tostring(R.ObjectId)), Upn = tolower(tostring(R.UserId))
+      | mv-apply t = R.Target on (summarize TargetName = take_anyif(tostring(t.ID), toint(t.Type) == 1))
+      | extend AppKey = coalesce(AppId, ObjId)
+      | project Timestamp, ActionType, AppKey, TargetName = coalesce(TargetName, ObjectName), Upn, Mods, IPAddress, CountryCode;
+  let Known = Consents | where Timestamp < {start} | distinct AppKey;
+  let Apps = OAuthAppInfo
+      | where Timestamp between (({end} - 3d) .. {end})
+      | summarize arg_max(Timestamp, AppName, PrivilegeLevel, VerifiedPublisher, AppOrigin, ConsentedUsersCount, ServicePrincipalId, AddedOnTime) by OAuthAppId
+      | project AppKey = tolower(OAuthAppId), SpKey = tolower(ServicePrincipalId), AppName, PrivilegeLevel, Publisher = tostring(VerifiedPublisher.displayName),
+          AppOrigin, ConsentedUsersCount, AddedOnTime;
+  let Window = Consents
+      | where Timestamp >= {start}
+      | extend Scopes = extract(@"Scope: ([^,\]]+)", 1, Mods), AdminConsent = extract(@"IsAdminConsent.*?(True|False)", 1, Mods) == "True"
+      | summarize Grants = count(), Users = dcount(Upn), UserSample = make_set(Upn, 10), AdminConsent = max(toint(AdminConsent)),
+          Scopes = make_set(Scopes, 10), Operations = make_set(ActionType, 3), IPs = dcount(IPAddress), Countries = make_set(CountryCode, 5),
+          First = min(Timestamp), Last = max(Timestamp), TargetName = take_any(TargetName) by AppKey
+      | where Users >= {min_users};
+  let ByApp = Window | join kind=inner Apps on AppKey | project-away AppKey1, SpKey;
+  let BySp = Window | join kind=inner (Apps | project-rename AppIdFromSp = AppKey, AppKey = SpKey) on AppKey | extend AppKey = AppIdFromSp | project-away AppKey1, AppIdFromSp;
+  let Unmatched = Window | where AppKey !in ((Apps | project AppKey)) and AppKey !in ((Apps | project SpKey));
+  union ByApp, BySp, Unmatched
+  | where array_length({app_ids}) == 0 or AppKey in~ ({app_ids})
+  | extend NewApp = AppKey !in (Known)
+  | extend ScopeText = tostring(Scopes)
+  | extend SensitiveScopes = ScopeText has_any ("Mail.", "MailboxSettings", "Files.", "Sites.", "Directory.", "User.ReadWrite", "full_access",
+      "EWS.", "Contacts.", "Notes.", "Chat.", "RoleManagement", "Application.ReadWrite", "AppRoleAssignment")
+  | extend PriorityScore = min_of(Users * 10, 60) + iff(NewApp, 25, 0) + iff(SensitiveScopes, 25, 0) + iff(isempty(Publisher), 15, 0)
+      + iff(AppOrigin == "External", 15, 0) + iff(PrivilegeLevel == "High", 15, 0) + iff(AdminConsent == 1, 10, 0)
+  | project AppName = substring(coalesce(AppName, TargetName), 0, 120), AppId = AppKey, PriorityScore, Users, Grants, NewApp, SensitiveScopes,
+      Scopes = substring(ScopeText, 0, 500), AdminConsent, Operations, PrivilegeLevel, AppOrigin, Publisher = iff(isempty(Publisher), "(unverified or unknown)", Publisher),
+      ConsentedUsersCount, AddedOnTime, UserSample, IPs, Countries, First, Last
+  | order by PriorityScore desc
+  | take 200

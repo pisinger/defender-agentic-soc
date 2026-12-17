@@ -1,0 +1,62 @@
+id: app_unused_privileged
+title: Unused high-privilege OAuth apps
+description: Enabled OAuth apps with high privilege or privileged Entra roles whose last use (OAuthAppInfo LastUsedTime) is
+  older than stale_days or unknown, and that were added before that period, with service principal sign-ins in the window as
+  a cross-check. Stale privileged apps are attractive persistence targets; candidates for review and removal, not incidents.
+scenarios:
+- app
+- hunting
+entity_types:
+- app
+tables:
+- OAuthAppInfo
+- EntraIdSpnSignInEvents
+default_hours: 168
+max_hours: 720
+params:
+  app_ids:
+    type: guid[]
+    required: false
+  stale_days:
+    type: int
+    required: false
+    default: 90
+    min: 7
+    max: 365
+  top:
+    type: int
+    required: false
+    default: 100
+    min: 1
+    max: 300
+kql: |-
+  let StaleDays = {stale_days};
+  let Apps = OAuthAppInfo
+      | where Timestamp between (({end} - 3d) .. {end})
+      | summarize arg_max(Timestamp, *) by OAuthAppId
+      | where AppStatus == "Enabled"
+      | where array_length({app_ids}) == 0 or OAuthAppId in~ ({app_ids}) or ServicePrincipalId in~ ({app_ids})
+      | where isnull(LastUsedTime) or LastUsedTime < {end} - StaleDays * 1d
+      | where isnull(AddedOnTime) or AddedOnTime < {end} - StaleDays * 1d
+      | mv-apply p = Permissions on (
+          extend P = parse_json(tostring(p))
+          | summarize HighPermissions = make_set_if(strcat(tostring(P.PermissionValue), " (", tostring(P.PermissionType), ")"),
+              tostring(P.PrivilegeLevel) == "High", 20), HighPermCount = countif(tostring(P.PrivilegeLevel) == "High"))
+      | mv-apply r = AssignedRoles on (
+          extend Role = parse_json(tostring(r))
+          | summarize EntraRoles = make_set(tostring(Role.RoleName), 10), HighRoles = countif(tostring(Role.PrivilegeLevel) == "High"))
+      | where PrivilegeLevel == "High" or HighPermCount > 0 or HighRoles > 0;
+  let Signins = EntraIdSpnSignInEvents
+      | where Timestamp between ({start} .. {end})
+      | where ApplicationId in~ ((Apps | project OAuthAppId))
+      | summarize SpnSignins = count(), SpnSuccess = countif(ErrorCode == 0), LastSpnSignin = max(Timestamp) by OAuthAppId = tolower(ApplicationId);
+  Apps
+  | extend OAuthAppId = tolower(OAuthAppId)
+  | join kind=leftouter Signins on OAuthAppId
+  | extend Publisher = tostring(VerifiedPublisher.displayName), DaysSinceUse = datetime_diff("day", {end}, LastUsedTime)
+  | extend PriorityScore = min_of(HighPermCount * 10, 50) + min_of(HighRoles * 20, 40) + iff(isnull(LastUsedTime), 10, min_of(DaysSinceUse / 10, 30))
+      + iff(IsAdminConsented, 10, 0) + iff(isempty(Publisher), 10, 0) + iff(AppOrigin == "External", 10, 0)
+  | project AppName = substring(AppName, 0, 120), OAuthAppId, ServicePrincipalId, PriorityScore, PrivilegeLevel, HighPermCount, HighPermissions,
+      EntraRoles, LastUsedTime, DaysSinceUse, AddedOnTime, LastModifiedTime, SpnSignins, SpnSuccess, LastSpnSignin, IsAdminConsented,
+      ConsentedUsersCount, AppOrigin, Publisher = iff(isempty(Publisher), "(unverified)", Publisher)
+  | top {top} by PriorityScore desc

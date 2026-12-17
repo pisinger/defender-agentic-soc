@@ -1,0 +1,49 @@
+id: container_alerts_per_cluster
+title: Defender for Containers alerts per cluster
+description: 'Defender for Cloud container/Kubernetes alerts (title keywords or MITRE T1610-T1613) joined to their KubernetesCluster
+  evidence, per cluster: alert count, High/Medium/Low counts, titles, categories, alert IDs, first/last alert, platform; ordered
+  by High, Medium, total. (QALERTS, SKILL Step 1a)'
+scenarios:
+- container
+entity_types:
+- cloud
+- alert
+tables:
+- AlertInfo
+- AlertEvidence
+default_hours: 720
+max_hours: 720
+params:
+  clusters:
+    type: text[]
+    required: false
+kql: |-
+  AlertInfo
+  | where Timestamp between ({start} .. {end})
+  | where ServiceSource == "Microsoft Defender for Cloud"
+  | where Title has_any ("container", "Kubernetes", "K8S", "pod", "cluster", "binary drift", "crypto", "web shell",
+      "reverse shell", "privilege", "sensitive mount", "exposed dashboard")
+      or AttackTechniques has_any ("T1610", "T1611", "T1613", "T1612")
+  | join kind=inner (
+      AlertEvidence
+      | where Timestamp between ({start} .. {end})
+      | where EntityType == "KubernetesCluster"
+      | extend ClusterName = tostring(parse_json(AdditionalFields).Name)
+      | extend CloudRes = parse_json(tostring(parse_json(AdditionalFields).CloudResource))
+      | extend ClusterResourceId = tostring(CloudRes.ResourceId)
+      | where isnotempty(ClusterName)
+      | where array_length({clusters}) == 0 or ClusterName in~ ({clusters})
+      | project AlertId, ClusterName, ClusterResourceId
+  ) on AlertId
+  | summarize AlertCount = dcount(AlertId), HighCount = dcountif(AlertId, Severity == "High"),
+      MediumCount = dcountif(AlertId, Severity == "Medium"), LowCount = dcountif(AlertId, Severity == "Low"),
+      AlertTitles = make_set(Title, 10), Categories = make_set(Category, 5), AlertIds = make_set(AlertId, 20),
+      FirstAlert = min(Timestamp), LastAlert = max(Timestamp)
+      by ClusterName, ClusterResourceId
+  | extend Platform = case(
+      ClusterResourceId has "/managedClusters/", "AKS",
+      ClusterResourceId has "/connectedClusters/", "Arc",
+      ClusterResourceId has "arn:aws", "EKS",
+      ClusterResourceId has "projects/", "GKE",
+      "Unknown")
+  | order by HighCount desc, MediumCount desc, AlertCount desc

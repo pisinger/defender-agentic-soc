@@ -1,0 +1,55 @@
+id: app_privilege_changes
+title: OAuth apps that were added or gained privileges recently
+description: Compares the first and the last OAuthAppInfo snapshot of each app in the window and lists apps that were newly
+  added with high privilege, gained permissions or Entra roles, or moved to a higher privilege level, with the added
+  permissions and the publisher and consent context. A new high-privilege permission on an unverified or external app is
+  the strongest lead.
+scenarios:
+- app
+- hunting
+entity_types:
+- app
+tables:
+- OAuthAppInfo
+default_hours: 168
+max_hours: 720
+params:
+  app_ids:
+    type: guid[]
+    required: false
+  top:
+    type: int
+    required: false
+    default: 100
+    min: 1
+    max: 300
+kql: |-
+  let LevelRank = (l: string) {{ case(l == "High", 3, l == "Medium", 2, l == "Low", 1, 0) }};
+  let Snap = OAuthAppInfo
+      | where Timestamp between ({start} .. {end})
+      | where array_length({app_ids}) == 0 or OAuthAppId in~ ({app_ids}) or ServicePrincipalId in~ ({app_ids})
+      | mv-apply p = Permissions on (
+          extend P = parse_json(tostring(p))
+          | summarize Perms = make_set(strcat(tostring(P.PermissionValue), " (", tostring(P.PermissionType), ")"), 200),
+              HighPerms = make_set_if(strcat(tostring(P.PermissionValue), " (", tostring(P.PermissionType), ")"), tostring(P.PrivilegeLevel) == "High", 200))
+      | mv-apply r = AssignedRoles on (summarize Roles = make_set(tostring(parse_json(tostring(r)).RoleName), 50))
+      | project Timestamp, OAuthAppId, ServicePrincipalId, AppName, AppStatus, PrivilegeLevel, Perms, HighPerms, Roles, AddedOnTime,
+          LastModifiedTime, AppOrigin, VerifiedPublisher, IsAdminConsented, ConsentedUsersCount, LastUsedTime;
+  let First = Snap | summarize arg_min(Timestamp, Perms, PrivilegeLevel, Roles) by OAuthAppId
+      | project OAuthAppId, FirstSeen = Timestamp, FirstPerms = Perms, FirstLevel = PrivilegeLevel, FirstRoles = Roles;
+  Snap
+  | summarize arg_max(Timestamp, *) by OAuthAppId
+  | join kind=inner First on OAuthAppId
+  | extend AddedPermissions = set_difference(Perms, FirstPerms), AddedRoles = set_difference(Roles, FirstRoles),
+      AddedHighPermissions = set_difference(HighPerms, FirstPerms), NewApp = AddedOnTime between ({start} .. {end})
+  | extend LevelRaised = LevelRank(PrivilegeLevel) > LevelRank(FirstLevel)
+  | where (NewApp and (PrivilegeLevel == "High" or array_length(HighPerms) > 0 or array_length(Roles) > 0))
+      or array_length(AddedPermissions) > 0 or array_length(AddedRoles) > 0 or LevelRaised
+  | extend Publisher = tostring(VerifiedPublisher.displayName)
+  | extend PriorityScore = min_of(array_length(AddedHighPermissions) * 15, 60) + min_of(array_length(AddedRoles) * 25, 50) + iff(LevelRaised, 30, 0)
+      + iff(NewApp, 20, 0) + iff(PrivilegeLevel == "High", 20, 0) + iff(isempty(Publisher), 15, 0) + iff(AppOrigin == "External", 15, 0)
+  | project AppName = substring(AppName, 0, 120), OAuthAppId, ServicePrincipalId, PriorityScore, NewApp, AddedOnTime, LastModifiedTime,
+      FirstLevel, PrivilegeLevel, LevelRaised, AddedHighPermissions = array_slice(AddedHighPermissions, 0, 20),
+      AddedPermissions = array_slice(AddedPermissions, 0, 20), AddedRoles, AppStatus, AppOrigin, Publisher = iff(isempty(Publisher), "(unverified)", Publisher),
+      IsAdminConsented, ConsentedUsersCount, LastUsedTime, FirstSeen
+  | top {top} by PriorityScore desc

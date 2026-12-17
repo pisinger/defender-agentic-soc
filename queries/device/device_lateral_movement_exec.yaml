@@ -1,0 +1,54 @@
+id: device_lateral_movement_exec
+title: Remote execution and lateral movement tooling
+description: 'Remote execution seen from both ends: source-side commands (PsExec/PAExec, wmic /node, Invoke-Command or
+  Enter-PSSession, winrs, sc or schtasks against a remote host) and target-side children of WmiPrvSE, WsmProvHost or PsExeSvc,
+  plus Impacket-style cmd.exe /Q /c output redirection to ADMIN$. Grouped per device, method, account and parent; admin tooling
+  is common, so rare accounts and shell children are the leads.'
+scenarios:
+- device
+- hunting
+entity_types:
+- device
+- user
+tables:
+- DeviceProcessEvents
+default_hours: 168
+max_hours: 720
+params:
+  devices:
+    type: device[]
+    required: false
+kql: |-
+  let shells = dynamic(["cmd.exe", "powershell.exe", "pwsh.exe", "rundll32.exe", "regsvr32.exe", "mshta.exe", "wscript.exe", "cscript.exe", "certutil.exe", "bitsadmin.exe", "whoami.exe", "net.exe", "net1.exe", "reg.exe", "schtasks.exe", "sc.exe"]);
+  DeviceProcessEvents
+  | where Timestamp between ({start} .. {end})
+  | where array_length({devices}) == 0 or DeviceName has_any ({devices})
+  | extend Cmd = tolower(ProcessCommandLine), Parent = tolower(InitiatingProcessFileName)
+  | extend Method = case(
+      Cmd has "\\\\127.0.0.1\\admin$" or (FileName =~ "cmd.exe" and Cmd has "/q /c" and Cmd has "1>" and Cmd has "\\admin$"), "Impacket-style exec (target)",
+      Parent in ("psexesvc.exe", "paexec.exe") or FileName in~ ("psexesvc.exe"), "PsExec service (target)",
+      Parent == "wmiprvse.exe" and FileName in~ (shells), "WMI exec (target)",
+      Parent == "wsmprovhost.exe" and FileName in~ (shells), "WinRM/PS remoting (target)",
+      FileName in~ ("psexec.exe", "psexec64.exe", "paexec.exe") or (Cmd matches regex @"\s\\\\[a-z0-9._-]+\s" and Cmd has_any (" -s ", " -accepteula", " -u ")), "PsExec (source)",
+      FileName =~ "wmic.exe" and Cmd has "/node:" and Cmd has "process call create", "WMI exec (source)",
+      Cmd has_any ("invoke-wmimethod", "invoke-cimmethod") and Cmd has "-computername", "WMI exec (source)",
+      Cmd has_any ("invoke-command", "enter-pssession", "new-pssession") and Cmd has "-computername", "PS remoting (source)",
+      FileName =~ "winrs.exe" or Cmd has_any ("winrs -r:", "winrs /r:"), "WinRS (source)",
+      FileName =~ "sc.exe" and Cmd matches regex @"sc(\.exe)?\s+\\\\" and Cmd has_any (" create ", " config ", " start "), "Remote service (source)",
+      FileName =~ "schtasks.exe" and Cmd has "/s " and Cmd has_any ("/create", "/run"), "Remote scheduled task (source)",
+      "")
+  | where isnotempty(Method)
+  | summarize Executions = count(), First = min(Timestamp), Last = max(Timestamp), Children = make_set(FileName, 5),
+      SampleCommands = make_set(substring(ProcessCommandLine, 0, 300), 3)
+      by DeviceName, Method, AccountDomain, AccountName, Parent
+  | join kind=leftouter (
+      DeviceProcessEvents
+      | where Timestamp between ({start} .. {end})
+      | where InitiatingProcessFileName in~ ("wmiprvse.exe", "wsmprovhost.exe", "psexesvc.exe") or FileName in~ ("psexec.exe", "psexec64.exe", "paexec.exe", "winrs.exe")
+      | summarize AccountFleetDevices = dcount(DeviceId) by AccountName
+  ) on AccountName
+  | project-away AccountName1
+  | extend Rank = case(Method startswith "Impacket", 0, Method has "(target)" and Children has_any ("cmd.exe", "powershell.exe", "pwsh.exe", "rundll32.exe", "mshta.exe"), 1, 2)
+  | order by Rank asc, AccountFleetDevices asc, Last desc
+  | project-away Rank
+  | take 200

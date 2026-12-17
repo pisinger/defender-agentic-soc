@@ -1,0 +1,23 @@
+id: inventory_signin_apps
+title: Applications users sign in to (Entra ID)
+description: 'Applications and resources in successful Entra sign-ins with account counts and client OS mix: identity-facing
+  app footprint (no account names).'
+scenarios:
+- inventory
+- hunting
+entity_types:
+- app
+tables:
+- EntraIdSignInEvents
+default_hours: 168
+max_hours: 720
+footprint: signin_app
+params: {}
+kql: |-
+  EntraIdSignInEvents
+  | where Timestamp between ({start} .. {end})
+  | where ErrorCode == 0 and isnotempty(Application)
+  | summarize SignIns = count(), Accounts = dcount(AccountObjectId), ClientOS = make_set(OSPlatform, 6), LastSeen = max(Timestamp)
+      by Category = "signin_app", Name = Application, Version = ""
+  | extend Detail = strcat_array(ClientOS, ",")
+  | top 150 by Accounts desc

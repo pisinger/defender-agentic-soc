@@ -1,0 +1,46 @@
+id: ingestion_daily_actions
+title: Activity per table and action type per day (ingestion history)
+description: 'Daily counts per ActionType in the activity tables where volume spikes mean something (endpoint events, network,
+  files, registry, logons, cloud app actions, identity queries and directory changes, Entra sign-in success/failure): the
+  history the server uses to spot scenario spikes such as mass downloads, password spray, reconnaissance or malware waves.
+  All action types when they fit the 1,000-row limit; otherwise tables take turns (rank per table and day), so one busy
+  table cannot crowd out rare action types in the others.'
+scenarios:
+- inventory
+entity_types:
+- data_source
+tables:
+- DeviceEvents
+- DeviceNetworkEvents
+- DeviceFileEvents
+- DeviceRegistryEvents
+- DeviceLogonEvents
+- CloudAppEvents
+- IdentityQueryEvents
+- IdentityLogonEvents
+- IdentityDirectoryEvents
+- EntraIdSignInEvents
+- EmailPostDeliveryEvents
+default_hours: 24
+max_hours: 48
+ingestion: action
+params: {}
+kql: |-
+  union isfuzzy=true
+      (DeviceEvents | where Timestamp between ({start} .. {end}) | summarize Records = count() by TableName = "DeviceEvents", ActionType, Day = startofday(Timestamp)),
+      (DeviceNetworkEvents | where Timestamp between ({start} .. {end}) | summarize Records = count() by TableName = "DeviceNetworkEvents", ActionType, Day = startofday(Timestamp)),
+      (DeviceFileEvents | where Timestamp between ({start} .. {end}) | summarize Records = count() by TableName = "DeviceFileEvents", ActionType, Day = startofday(Timestamp)),
+      (DeviceRegistryEvents | where Timestamp between ({start} .. {end}) | summarize Records = count() by TableName = "DeviceRegistryEvents", ActionType, Day = startofday(Timestamp)),
+      (DeviceLogonEvents | where Timestamp between ({start} .. {end}) | summarize Records = count() by TableName = "DeviceLogonEvents", ActionType, Day = startofday(Timestamp)),
+      (CloudAppEvents | where Timestamp between ({start} .. {end}) | summarize Records = count() by TableName = "CloudAppEvents", ActionType, Day = startofday(Timestamp)),
+      (IdentityQueryEvents | where Timestamp between ({start} .. {end}) | summarize Records = count() by TableName = "IdentityQueryEvents", ActionType, Day = startofday(Timestamp)),
+      (IdentityLogonEvents | where Timestamp between ({start} .. {end}) | summarize Records = count() by TableName = "IdentityLogonEvents", ActionType, Day = startofday(Timestamp)),
+      (IdentityDirectoryEvents | where Timestamp between ({start} .. {end}) | summarize Records = count() by TableName = "IdentityDirectoryEvents", ActionType, Day = startofday(Timestamp)),
+      (EntraIdSignInEvents | where Timestamp between ({start} .. {end}) | summarize Records = count() by TableName = "EntraIdSignInEvents", ActionType = iff(ErrorCode == 0, "SignInSuccess", "SignInFailure"), Day = startofday(Timestamp)),
+      (EmailPostDeliveryEvents | where Timestamp between ({start} .. {end}) | summarize Records = count() by TableName = "EmailPostDeliveryEvents", ActionType, Day = startofday(Timestamp))
+  | where isnotempty(ActionType)
+  | sort by TableName asc, Day asc, Records desc
+  | extend Rank = row_number(1, prev(TableName) != TableName or prev(Day) != Day)
+  | sort by Rank asc, Records desc
+  | take 990
+  | project-away Rank

@@ -1,0 +1,29 @@
+id: defender_admin_tenant_allow_block
+title: Tenant Allow/Block List entries
+description: New, changed and removed Tenant Allow/Block List entries with verdict, list type, entries, expiry and notes.
+  An Allow entry overrides email filtering; question own-domain, wildcard or note-less allows. Adapted from pisinger/hunting
+  defender-admin-audit-hunting.md (query 13b).
+scenarios:
+- admin-audit
+entity_types: []
+tables:
+- CloudAppEvents
+- IdentityInfo
+default_hours: 168
+max_hours: 720
+params: {}
+kql: |-
+  let names = IdentityInfo
+      | where Timestamp between (({end} - 30d) .. {end})
+      | summarize arg_max(Timestamp, AccountUpn) by AccountObjectId;
+  CloudAppEvents
+  | where Timestamp between ({start} .. {end})
+  | where ActionType in ("New-TenantAllowBlockListItems", "Set-TenantAllowBlockListItems", "Remove-TenantAllowBlockListItems")
+  | extend R = parse_json(RawEventData)
+  | mv-apply p = R.Parameters on (summarize Params = make_bag(bag_pack(tostring(p.Name), tostring(p.Value))))
+  | extend ActorObjectId = coalesce(AccountObjectId, extract(@"/([0-9a-f]{{8}}-[0-9a-f-]{{27}})$", 1, tostring(R.UserId)))
+  | join kind=leftouter names on $left.ActorObjectId == $right.AccountObjectId
+  | extend Verdict = case(tostring(Params.Allow) =~ "True", "Allow", tostring(Params.Block) =~ "True", "Block", "")
+  | project Timestamp, Cmdlet = ActionType, Verdict, ListType = tostring(Params.ListType), Entries = tostring(Params.Entries),
+      RemoveAfterDays = tostring(Params.RemoveAfter), Notes = tostring(Params.Notes), Actor = coalesce(tolower(AccountUpn), AccountDisplayName, ActorObjectId)
+  | order by Timestamp desc

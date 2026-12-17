@@ -1,0 +1,34 @@
+id: inventory_coverage
+title: 'Defender coverage: onboarding, sensor health, internet-facing, failed security controls'
+description: Device counts per onboarding status and sensor health (unmanaged 'Can be onboarded' devices are blind spots),
+  internet-facing devices, and devices failing antivirus/EDR/tamper secure-configuration checks.
+scenarios:
+- inventory
+- hunting
+entity_types:
+- device
+tables:
+- DeviceInfo
+- DeviceTvmSecureConfigurationAssessment
+- DeviceTvmSecureConfigurationAssessmentKB
+default_hours: 168
+max_hours: 720
+footprint: coverage
+params: {}
+kql: |-
+  let devs = DeviceInfo
+      | where Timestamp between ({start} .. {end})
+      | summarize arg_max(Timestamp, OnboardingStatus, SensorHealthState, DeviceType, IsInternetFacing) by DeviceId;
+  let kb = DeviceTvmSecureConfigurationAssessmentKB
+      | where ConfigurationCategory == "Security controls" and ConfigurationSubcategory has_any ("Antivirus", "EDR", "Tamper", "Attack Surface Reduction", "Firewall")
+      | project ConfigurationId, ConfigurationName;
+  union
+      (devs | summarize Devices = dcount(DeviceId) by Category = "coverage",
+          Name = strcat("onboarding: ", iff(isempty(OnboardingStatus), "unknown", OnboardingStatus), " / sensor: ", iff(isempty(SensorHealthState), "n/a", SensorHealthState)), Version = "", DeviceType),
+      (devs | where IsInternetFacing == true | summarize Devices = dcount(DeviceId) by Category = "coverage", Name = "internet-facing devices", Version = "", DeviceType),
+      (DeviceTvmSecureConfigurationAssessment
+          | where Timestamp between ({start} .. {end})
+          | where IsApplicable == 1 and IsCompliant == 0
+          | join kind=inner kb on ConfigurationId
+          | summarize Devices = dcount(DeviceId) by Category = "coverage", Name = strcat("control failed: ", ConfigurationName), Version = "", DeviceType = "")
+  | top 200 by Devices desc

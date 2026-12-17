@@ -1,0 +1,59 @@
+id: network_new_east_west_admin
+title: New east-west admin protocol connections between devices
+description: 'Successful internal connections on SMB, RDP, SSH, WinRM and VNC from a device to a private IP and port that the
+  device did not connect to in the preceding baseline_days, with the destination device names that Defender recorded for the IP.
+  Sources that suddenly reach many new peers rank first; matches lateral movement but also new admin tasks, file shares
+  and newly built hosts.'
+scenarios:
+- network
+- hunting
+- device
+entity_types:
+- device
+- ip
+tables:
+- DeviceNetworkEvents
+- DeviceNetworkInfo
+default_hours: 24
+max_hours: 168
+params:
+  devices:
+    type: device[]
+    required: false
+  baseline_days:
+    type: int
+    required: false
+    default: 14
+    min: 1
+    max: 23
+kql: |-
+  let services = dynamic({{"22": "SSH", "445": "SMB", "3389": "RDP", "5900": "VNC", "5985": "WinRM", "5986": "WinRM-TLS"}});
+  let admin = (t0: datetime, t1: datetime) {{
+      DeviceNetworkEvents
+      | where Timestamp between (t0 .. t1)
+      | where ActionType in ("ConnectionSuccess", "ConnectionSuccessAggregatedReport")
+      | where RemotePort in (22, 445, 3389, 5900, 5985, 5986)
+      | where isnotnull(parse_ipv4(RemoteIP)) and ipv4_is_private(RemoteIP) and RemoteIP != LocalIP and RemoteIP !startswith "127."
+  }};
+  let baseline = admin({start} - {baseline_days} * 1d, {start}) | summarize by DeviceId, RemoteIP, RemotePort;
+  let ipnames = DeviceNetworkInfo
+      | where Timestamp between (({start} - {baseline_days} * 1d) .. {end})
+      | mv-expand IP = todynamic(IPAddresses)
+      | extend RemoteIP = tostring(IP.IPAddress)
+      | where isnotempty(RemoteIP)
+      | summarize DestinationDevices = make_set(DeviceName, 3) by RemoteIP;
+  let newpairs = materialize(
+      admin({start}, {end})
+      | where array_length({devices}) == 0 or DeviceName in~ ({devices})
+      | join kind=leftanti baseline on DeviceId, RemoteIP, RemotePort
+      | summarize Events = count(), Processes = make_set(tolower(InitiatingProcessFileName), 5), Accounts = make_set(InitiatingProcessAccountName, 3),
+          First = min(Timestamp), Last = max(Timestamp)
+          by DeviceId, DeviceName, RemoteIP, RemotePort
+  );
+  newpairs
+  | join kind=inner (newpairs | summarize NewPeersFromSource = dcount(RemoteIP) by DeviceId) on DeviceId
+  | join kind=leftouter ipnames on RemoteIP
+  | extend Service = tostring(services[tostring(RemotePort)])
+  | project DeviceName, NewPeersFromSource, Service, RemotePort, RemoteIP, DestinationDevices, Events, Processes, Accounts, First, Last
+  | order by NewPeersFromSource desc, DeviceName asc, First asc
+  | take 300

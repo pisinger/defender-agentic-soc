@@ -1,0 +1,25 @@
+id: file_prevalence
+title: Prevalence of file hashes
+description: How many devices saw each SHA256 (as file event or process), with first/last time and sample file names and folders.
+  One device only is more suspicious than hundreds.
+scenarios:
+- device
+- incident
+- ioc
+entity_types:
+- file
+tables:
+- DeviceFileEvents
+- DeviceProcessEvents
+default_hours: 336
+max_hours: 720
+params:
+  sha256:
+    type: sha256[]
+    required: true
+kql: |-
+  union
+      (DeviceFileEvents | where Timestamp between ({start} .. {end}) | where SHA256 in~ ({sha256}) | project Timestamp, DeviceId, DeviceName, SHA256, FileName, FolderPath),
+      (DeviceProcessEvents | where Timestamp between ({start} .. {end}) | where SHA256 in~ ({sha256}) | project Timestamp, DeviceId, DeviceName, SHA256, FileName, FolderPath)
+  | summarize Devices = dcount(DeviceId), SampleDevices = make_set(DeviceName, 5), Names = make_set(FileName, 3), Folders = make_set(FolderPath, 3),
+      First = min(Timestamp), Last = max(Timestamp) by SHA256

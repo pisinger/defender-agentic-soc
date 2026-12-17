@@ -1,0 +1,39 @@
+id: user_mailbox_rules_forwarding
+title: New inbox rules and mailbox forwarding
+description: Inbox rule creation or change and mailbox forwarding settings from Exchange Online audit, flagged when they
+  forward or redirect mail, delete or hide messages, or filter on keywords. Hidden forwarding and delete rules are a common
+  business email compromise step; legitimate rules are frequent, so read the flags with the actor and IP.
+scenarios:
+- user
+- hunting
+entity_types:
+- user
+- ip
+tables:
+- CloudAppEvents
+default_hours: 168
+max_hours: 720
+params:
+  upns:
+    type: upn[]
+    required: false
+kql: |-
+  CloudAppEvents
+  | where Timestamp between ({start} .. {end})
+  | where Application == "Microsoft Exchange Online"
+  | where ActionType in ("New-InboxRule", "Set-InboxRule", "UpdateInboxRules", "Set-Mailbox", "New-TransportRule", "Set-TransportRule")
+  | extend Upn = tostring(RawEventData.UserId), Raw = tostring(RawEventData)
+  | where array_length({upns}) == 0 or Upn in~ ({upns})
+  | extend Forwarding = Raw has_any ("ForwardTo", "RedirectTo", "ForwardAsAttachmentTo", "ForwardingSmtpAddress", "ForwardingAddress",
+      "DeliverToMailboxAndForward", "BlindCopyTo", "RedirectMessageTo")
+  | extend Hiding = Raw has_any ("DeleteMessage", "SoftDeleteMessage", "MarkAsRead", "MoveToFolder", "RSS Feeds", "Conversation History",
+      "Archive", "StopProcessingRules")
+  | extend Keywords = Raw has_any ("SubjectContainsWords", "BodyContainsWords", "SubjectOrBodyContainsWords", "FromAddressContainsWords")
+  | where ActionType !in ("Set-Mailbox") or Forwarding
+  | extend Target = tostring(RawEventData.ObjectId), Params = substring(tostring(RawEventData.Parameters), 0, 600)
+  | summarize Events = count(), Operations = make_set(ActionType, 6), Targets = make_set(substring(Target, 0, 200), 10),
+      SampleParams = take_any(Params), Ips = make_set(IPAddress, 5), Countries = make_set(CountryCode, 5),
+      First = min(Timestamp), Last = max(Timestamp) by Actor = coalesce(Upn, AccountDisplayName), AccountObjectId, Forwarding, Hiding, Keywords
+  | extend Score = toint(Forwarding) * 2 + toint(Hiding) + toint(Keywords)
+  | order by Score desc, Last desc
+  | take 200

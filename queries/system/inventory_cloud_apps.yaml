@@ -1,0 +1,20 @@
+id: inventory_cloud_apps
+title: Cloud applications in use
+description: 'Cloud apps seen in CloudAppEvents (Defender for Cloud Apps connectors) with event and account counts: the SaaS
+  footprint (no account names).'
+scenarios:
+- inventory
+- hunting
+entity_types:
+- app
+tables:
+- CloudAppEvents
+default_hours: 168
+max_hours: 720
+footprint: cloud_app
+params: {}
+kql: |-
+  CloudAppEvents
+  | where Timestamp between ({start} .. {end})
+  | summarize Events = count(), Accounts = dcount(AccountObjectId), LastSeen = max(Timestamp) by Category = "cloud_app", Name = Application, Version = ""
+  | top 150 by Events desc

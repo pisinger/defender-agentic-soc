@@ -1,0 +1,37 @@
+# Per-tenant deployment state and archived copies
+/deployment.env
+/deployment.env.*
+!/deployment.env.example
+
+# Local Azure deployment state and Functions configuration/build output
+.azure/
+local.settings.json
+.python_packages/
+funcpackage/
+/mcp/defender/queries/catalog.yaml
+
+# other
+.codex/
+.agents/
+.aws/
+
+# Local operational notes
+/.private/
+
+# Python environments, bytecode, and tool caches
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Editor and operating system files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

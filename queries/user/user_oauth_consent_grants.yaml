@@ -1,0 +1,53 @@
+id: user_oauth_consent_grants
+title: OAuth consent grants to applications
+description: User and admin consent to applications with the granted scopes, flagging mail, file, directory and offline
+  access scopes and apps not consented to in the preceding baseline. Illicit consent grants give persistent access without
+  the password; verify the publisher and whether the app is expected.
+scenarios:
+- user
+- hunting
+entity_types:
+- user
+- app
+tables:
+- CloudAppEvents
+default_hours: 168
+max_hours: 720
+params:
+  upns:
+    type: upn[]
+    required: false
+  baseline_days:
+    type: int
+    required: false
+    default: 14
+    min: 1
+    max: 23
+kql: |-
+  let consents = materialize(CloudAppEvents
+      | where Timestamp between (({start} - {baseline_days} * 1d) .. {end})
+      | where ActionType in ("Consent to application.", "Add delegated permission grant.", "Add app role assignment to service principal.")
+      | extend Upn = tostring(RawEventData.UserId)
+      | mv-apply M = RawEventData.ModifiedProperties on (
+          extend M = todynamic(tostring(M))
+          | summarize Props = make_bag(bag_pack(tostring(M.Name), tostring(M.NewValue))))
+      | extend AppId = coalesce(tostring(Props["ServicePrincipal.AppId"]), tostring(RawEventData.ObjectId)),
+          AppName = coalesce(tostring(Props["ServicePrincipal.DisplayName"]), ObjectName),
+          Scopes = trim(" ", coalesce(extract(@"Scope: ([^,\]]+)", 1, tostring(Props["ConsentAction.Permissions"])),
+              tostring(Props["DelegatedPermissionGrant.Scope"]), tostring(Props["AppRole.Value"]))),
+          AdminConsent = tostring(Props["ConsentContext.IsAdminConsent"]) == "True" or tostring(Props["DelegatedPermissionGrant.ConsentType"]) == "AllPrincipals"
+      | project Timestamp, ActionType, Upn, AccountObjectId, AppId, AppName, Scopes, AdminConsent, IPAddress, CountryCode);
+  let known = consents | where Timestamp < {start} | distinct AppId;
+  consents
+  | where Timestamp >= {start}
+  | where array_length({upns}) == 0 or Upn in~ ({upns})
+  | extend HighRisk = Scopes has_any ("Mail.Read", "Mail.ReadWrite", "Mail.Send", "MailboxSettings.ReadWrite", "Files.ReadWrite", "Files.Read.All",
+      "Sites.ReadWrite.All", "Sites.FullControl.All", "Directory.ReadWrite.All", "User.ReadWrite.All", "RoleManagement.ReadWrite",
+      "Application.ReadWrite.All", "AppRoleAssignment.ReadWrite.All", "full_access_as_user", "full_access_as_app", "EWS.AccessAsUser.All",
+      "Group.ReadWrite.All", "Contacts.Read", "Notes.Read.All", "Chat.Read")
+  | extend NewApp = AppId !in (known)
+  | summarize Events = count(), Operations = make_set(ActionType, 3), Scopes = make_set(substring(Scopes, 0, 300), 20), AdminConsent = max(toint(AdminConsent)),
+      HighRisk = max(toint(HighRisk)), Ips = make_set(IPAddress, 5), Countries = make_set(CountryCode, 5),
+      First = min(Timestamp), Last = max(Timestamp) by Upn, AccountObjectId, AppId, AppName = substring(AppName, 0, 150), NewApp
+  | order by HighRisk desc, NewApp desc, Last desc
+  | take 200

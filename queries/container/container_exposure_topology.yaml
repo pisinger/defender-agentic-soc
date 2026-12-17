@@ -1,0 +1,46 @@
+id: container_exposure_topology
+title: Cluster topology and configuration (Exposure Graph)
+description: One CONFIG row per cluster (platform, region, auth method, local accounts, run command, API server access; packed
+  into TargetNodeName) plus the graph edges of the cluster and its node pools (cluster -> node pool -> VMSS, registries, serverless
+  containers). Structural risk, not runtime evidence. (EQC1, replaces EQ0, EQ1, EQ14)
+scenarios:
+- container
+entity_types:
+- cloud
+tables:
+- ExposureGraphNodes
+- ExposureGraphEdges
+default_hours: 24
+max_hours: 720
+state_table: true
+params:
+  clusters:
+    type: text[]
+    required: true
+kql: |-
+  let ClusterNames = {clusters};
+  let ClusterConfig = ExposureGraphNodes
+  | where NodeName in~ (ClusterNames)
+  | where NodeLabel in (dynamic(["microsoft.containerservice/managedclusters", "microsoft.kubernetes/connectedclusters"]))
+  | extend Platform = case(NodeLabel == "microsoft.containerservice/managedclusters", "AKS", "Arc-enabled"),
+      Region = tostring(NodeProperties.rawData.nativeEnvironmentRegionName),
+      AuthMethod = tostring(NodeProperties.rawData.authenticationAndAuthorizationMethod),
+      LocalAccountsDisabled = tobool(NodeProperties.rawData.disableLocalAccounts),
+      RunCommandEnabled = tobool(NodeProperties.rawData.runCommandEnabled),
+      ApiServerAccess = tostring(NodeProperties.rawData.apiServerAccessProfile)
+  | project NodeId, NodeName, Platform, Region, AuthMethod, LocalAccountsDisabled, RunCommandEnabled, ApiServerAccess;
+  let Hop1 = ExposureGraphEdges
+  | where SourceNodeName in~ (ClusterNames) or TargetNodeName in~ (ClusterNames)
+  | project EdgeLabel, SourceNodeName, SourceNodeLabel, TargetNodeName, TargetNodeLabel;
+  let NodePoolNames = Hop1 | where TargetNodeLabel == "K8s-nodepool" | distinct TargetNodeName;
+  let Hop2 = ExposureGraphEdges
+  | where SourceNodeName in (NodePoolNames) or TargetNodeName in (NodePoolNames)
+  | project EdgeLabel, SourceNodeName, SourceNodeLabel, TargetNodeName, TargetNodeLabel;
+  ClusterConfig
+  | extend EdgeLabel = "CONFIG", SourceNodeName = NodeName, SourceNodeLabel = Platform,
+      TargetNodeName = strcat("Auth:", AuthMethod, "|Local:", LocalAccountsDisabled, "|RunCmd:", RunCommandEnabled, "|API:", ApiServerAccess),
+      TargetNodeLabel = Region
+  | project EdgeLabel, SourceNodeName, SourceNodeLabel, TargetNodeName, TargetNodeLabel
+  | union (union Hop1, Hop2 | distinct *)
+  | order by EdgeLabel asc
+  | take 500

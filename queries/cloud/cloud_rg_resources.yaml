@@ -1,0 +1,78 @@
+id: cloud_rg_resources
+title: Resources of one Azure resource group with exposure and findings
+description: 'Resources whose ARM ID starts with /subscriptions/<subscription_id>/resourcegroups/<resource_group>/ (case-insensitive;
+  subresources included): type, name, ARM ID, region, internet exposure (exposedToInternet with width and reason, external
+  scanner reachability), sensitive data, criticality (0 very high .. 3 low), high-risk vulnerability insight (max CVSS, RCE),
+  CVE count (Exposure Graph), and unhealthy Defender for Cloud recommendations (ExposureRecommendations, total and high/critical).
+  TotalResources = all resources in the group. Top N (max 50), exposed, critical and findings first.'
+scenarios:
+- cloud-posture
+entity_types:
+- cloud
+tables:
+- ExposureGraphNodes
+- ExposureGraphEdges
+- ExposureRecommendations
+default_hours: 168
+max_hours: 720
+state_table: true
+params:
+  subscription_id:
+    type: guid
+    required: true
+  resource_group:
+    type: text
+    required: true
+  top:
+    type: int
+    required: false
+    default: 50
+    min: 1
+    max: 50
+kql: |-
+  let RgPrefix = tolower(strcat("/subscriptions/", {subscription_id}, "/resourcegroups/", {resource_group}, "/"));
+  let RgArm = substring(RgPrefix, 0, strlen(RgPrefix) - 1);
+  let RgNodes = materialize(ExposureGraphNodes
+      | where not(Categories has "finding")
+      | where EntityIds has "AzureResourceId"
+      | where NodeLabel != "microsoft.authorization/roleassignments"
+      | mv-expand E = EntityIds
+      | where tostring(E.type) == "AzureResourceId"
+      | extend ArmId = tolower(tostring(E.id))
+      | where ArmId startswith RgPrefix
+      | summarize arg_max(ArmId, NodeLabel, NodeName, NodeProperties) by NodeId);
+  let Total = toscalar(RgNodes | count);
+  let Cves = ExposureGraphEdges
+      | where EdgeLabel == "affecting" and SourceNodeLabel == "Cve"
+      | where TargetNodeId in ((RgNodes | project NodeId))
+      | summarize CveCount = dcount(SourceNodeId) by NodeId = TargetNodeId;
+  let Recs = ExposureRecommendations
+      | extend Timestamp = ReportTime
+      | where Timestamp between ({start} .. {end})
+      | extend AssetArm = tolower(AssetId)
+      | where AssetArm startswith RgPrefix
+      | summarize arg_max(Timestamp, StatusCode, Severity) by AssessmentKey, AssetArm
+      | where StatusCode == "Unhealthy"
+      | summarize UnhealthyRecs = count(), HighRecs = countif(Severity in ("High", "Critical")) by ArmId = AssetArm;
+  RgNodes
+  | extend Raw = NodeProperties.rawData
+  | extend Region = tostring(Raw.nativeEnvironmentRegionName),
+      InternetExposed = isnotempty(Raw.exposedToInternet),
+      ExposureWidth = tostring(Raw.exposedToInternet.exposureWidth),
+      ExposureReason = tostring(Raw.exposedToInternet.decisionEvidence.summary),
+      ScannerReachable = isnotempty(Raw.internetReachableByExternalScannerDetails),
+      ContainsSensitiveData = tobool(Raw.containsSensitiveData),
+      CriticalityLevel = toint(Raw.criticalityLevel.criticalityLevel),
+      CriticalityRules = Raw.criticalityLevel.ruleNames
+  | extend Criticality = case(isnull(CriticalityLevel), "none", CriticalityLevel == 0, "very high", CriticalityLevel == 1, "high",
+      CriticalityLevel == 2, "medium", "low")
+  | extend MaxCvss = todouble(Raw.highRiskVulnerabilityInsights.maxCvssScore), HasHighOrCriticalVuln = tobool(Raw.highRiskVulnerabilityInsights.hasHighOrCritical),
+      RceVuln = tobool(Raw.highRiskVulnerabilityInsights.vulnerableToRemoteCodeExecution.hasHighOrCritical)
+  | join kind=leftouter Cves on NodeId
+  | join kind=leftouter Recs on ArmId
+  | extend CveCount = coalesce(CveCount, 0), UnhealthyRecs = coalesce(UnhealthyRecs, 0), HighRecs = coalesce(HighRecs, 0), TotalResources = Total
+  | extend Rank = iff(InternetExposed, 100, 0) + iff(ScannerReachable, 50, 0) + iff(isnotnull(CriticalityLevel), 40 - 10 * CriticalityLevel, 0)
+      + iff(ContainsSensitiveData == true, 30, 0) + min_of(HighRecs * 10, 50) + min_of(UnhealthyRecs, 20) + iff(HasHighOrCriticalVuln == true, 30, 0) + min_of(CveCount, 20)
+  | top {top} by Rank desc
+  | project Name = NodeName, Type = NodeLabel, ArmId, Region, InternetExposed, ExposureWidth, ExposureReason, ScannerReachable, ContainsSensitiveData,
+      CriticalityLevel, Criticality, MaxCvss, HasHighOrCriticalVuln, RceVuln, CveCount, UnhealthyRecs, HighRecs, TotalResources, NodeId

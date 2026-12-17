@@ -1,0 +1,84 @@
+id: action_anomaly_pivot
+title: Who drives one table / action type (pivot for an ingestion anomaly)
+description: 'Breaks down the events of one table and ActionType (as reported by get_ingestion_anomalies, for example CloudAppEvents
+  FileDownloaded, EntraIdSignInEvents SignInFailure, IdentityQueryEvents LdapSearch, DeviceEvents AntivirusDetection) into
+  the top accounts, devices, IP addresses, processes / applications and busiest hours, each with event count, share of the
+  total and first / last time. Use it to turn a tenant-wide spike or new action type into concrete entities before
+  hunting further: one account or device behind most events points to a single actor, a broad spread to a tenant-wide
+  change or campaign. Supported tables: DeviceEvents, DeviceNetworkEvents, DeviceFileEvents, DeviceRegistryEvents,
+  DeviceLogonEvents, CloudAppEvents, IdentityQueryEvents, IdentityLogonEvents, IdentityDirectoryEvents, EntraIdSignInEvents
+  (ActionType SignInSuccess / SignInFailure) and EmailPostDeliveryEvents. Set start_time / end_time to the anomaly day.'
+scenarios:
+- hunting
+- inventory
+entity_types:
+- data_source
+- user
+- device
+- ip
+tables:
+- DeviceEvents
+- DeviceNetworkEvents
+- DeviceFileEvents
+- DeviceRegistryEvents
+- DeviceLogonEvents
+- CloudAppEvents
+- IdentityQueryEvents
+- IdentityLogonEvents
+- IdentityDirectoryEvents
+- EntraIdSignInEvents
+- EmailPostDeliveryEvents
+default_hours: 24
+max_hours: 168
+params:
+  table:
+    type: text
+    required: true
+  action_type:
+    type: text
+    required: true
+  top:
+    type: int
+    required: false
+    default: 10
+    min: 1
+    max: 25
+kql: |-
+  let T = {table};
+  let A = {action_type};
+  let E = materialize(union isfuzzy=true
+      (DeviceEvents | where T == "DeviceEvents" and Timestamp between ({start} .. {end}) and ActionType == A
+          | project Timestamp, Account = coalesce(InitiatingProcessAccountUpn, InitiatingProcessAccountName), Device = DeviceName, Ip = RemoteIP, Context = InitiatingProcessFileName),
+      (DeviceNetworkEvents | where T == "DeviceNetworkEvents" and Timestamp between ({start} .. {end}) and ActionType == A
+          | project Timestamp, Account = coalesce(InitiatingProcessAccountUpn, InitiatingProcessAccountName), Device = DeviceName, Ip = RemoteIP, Context = InitiatingProcessFileName),
+      (DeviceFileEvents | where T == "DeviceFileEvents" and Timestamp between ({start} .. {end}) and ActionType == A
+          | project Timestamp, Account = coalesce(InitiatingProcessAccountUpn, InitiatingProcessAccountName), Device = DeviceName, Ip = RequestSourceIP, Context = InitiatingProcessFileName),
+      (DeviceRegistryEvents | where T == "DeviceRegistryEvents" and Timestamp between ({start} .. {end}) and ActionType == A
+          | project Timestamp, Account = coalesce(InitiatingProcessAccountUpn, InitiatingProcessAccountName), Device = DeviceName, Ip = "", Context = InitiatingProcessFileName),
+      (DeviceLogonEvents | where T == "DeviceLogonEvents" and Timestamp between ({start} .. {end}) and ActionType == A
+          | project Timestamp, Account = strcat(AccountDomain, iff(isnotempty(AccountDomain), "\\", ""), AccountName), Device = DeviceName, Ip = RemoteIP, Context = LogonType),
+      (CloudAppEvents | where T == "CloudAppEvents" and Timestamp between ({start} .. {end}) and ActionType == A
+          | project Timestamp, Account = coalesce(AccountDisplayName, AccountId), Device = "", Ip = IPAddress, Context = Application),
+      (IdentityQueryEvents | where T == "IdentityQueryEvents" and Timestamp between ({start} .. {end}) and ActionType == A
+          | project Timestamp, Account = coalesce(AccountUpn, AccountName), Device = DeviceName, Ip = IPAddress, Context = DestinationDeviceName),
+      (IdentityLogonEvents | where T == "IdentityLogonEvents" and Timestamp between ({start} .. {end}) and ActionType == A
+          | project Timestamp, Account = coalesce(AccountUpn, AccountName), Device = DeviceName, Ip = IPAddress, Context = Application),
+      (IdentityDirectoryEvents | where T == "IdentityDirectoryEvents" and Timestamp between ({start} .. {end}) and ActionType == A
+          | project Timestamp, Account = coalesce(AccountUpn, AccountName), Device = DeviceName, Ip = IPAddress, Context = Application),
+      (EntraIdSignInEvents | where T == "EntraIdSignInEvents" and Timestamp between ({start} .. {end})
+          | where iff(ErrorCode == 0, "SignInSuccess", "SignInFailure") == A
+          | project Timestamp, Account = AccountUpn, Device = DeviceName, Ip = IPAddress, Context = Application),
+      (EmailPostDeliveryEvents | where T == "EmailPostDeliveryEvents" and Timestamp between ({start} .. {end}) and ActionType == A
+          | project Timestamp, Account = RecipientEmailAddress, Device = "", Ip = "", Context = ActionTrigger));
+  let Total = toscalar(E | count);
+  union
+      (E | where isnotempty(Account) | summarize Events = count(), First = min(Timestamp), Last = max(Timestamp) by Dimension = "Account", Value = tostring(Account) | top {top} by Events),
+      (E | where isnotempty(Device) | summarize Events = count(), First = min(Timestamp), Last = max(Timestamp) by Dimension = "Device", Value = tostring(Device) | top {top} by Events),
+      (E | where isnotempty(Ip) | summarize Events = count(), First = min(Timestamp), Last = max(Timestamp) by Dimension = "Ip", Value = tostring(Ip) | top {top} by Events),
+      (E | where isnotempty(Context) | summarize Events = count(), First = min(Timestamp), Last = max(Timestamp) by Dimension = "ProcessOrApp", Value = tostring(Context) | top {top} by Events),
+      (E | summarize Events = count(), First = min(Timestamp), Last = max(Timestamp) by Dimension = "Hour", Value = tostring(bin(Timestamp, 1h)) | top {top} by Events),
+      (E | summarize Events = count(), First = min(Timestamp), Last = max(Timestamp), Accounts = dcount(Account), Devices = dcount(Device), Ips = dcount(Ip)
+          | extend Dimension = "Total", Value = strcat("accounts=", Accounts, " devices=", Devices, " ips=", Ips) | project-away Accounts, Devices, Ips)
+  | extend TotalEvents = Total, SharePct = iff(Total > 0, round(100.0 * Events / Total, 1), 0.0)
+  | project Dimension, Value, Events, SharePct, TotalEvents, First, Last
+  | sort by Dimension asc, Events desc

@@ -1,0 +1,52 @@
+id: device_removable_media_copies
+title: Files written to removable USB drives
+description: 'Files created, modified or renamed on drives mounted as USB storage (UsbDriveMounted drive letter or volume path),
+  per device, drive, product, serial and account, with file count, total size, top extensions and sample names. Only groups with
+  at least min_files files are returned. Possible data exfiltration; confirm with the user and data sensitivity.'
+scenarios:
+- device
+- hunting
+entity_types:
+- device
+- user
+tables:
+- DeviceEvents
+- DeviceFileEvents
+default_hours: 168
+max_hours: 696
+params:
+  devices:
+    type: device[]
+    required: false
+  min_files:
+    type: int
+    required: false
+    default: 5
+    min: 1
+    max: 10000
+kql: |-
+  let mounts = materialize(DeviceEvents
+      | where Timestamp between (({start} - 1d) .. {end})
+      | where array_length({devices}) == 0 or DeviceName has_any ({devices})
+      | where ActionType == "UsbDriveMounted"
+      | extend AF = parse_json(AdditionalFields)
+      | extend Drive = tostring(AF.DriveLetter), Product = tostring(AF.ProductName), Manufacturer = tostring(AF.Manufacturer),
+          Serial = tostring(AF.SerialNumber), BusType = tostring(AF.BusType)
+      | where isnotempty(Drive)
+      | project MountTime = Timestamp, DeviceId, Drive, Product, Manufacturer, Serial, BusType);
+  DeviceFileEvents
+  | where Timestamp between ({start} .. {end})
+  | where DeviceId in ((mounts | project DeviceId))
+  | where ActionType in ("FileCreated", "FileModified", "FileRenamed")
+  | where not(FolderPath startswith "C:\\")
+  | join kind=inner mounts on DeviceId
+  | where FolderPath startswith Drive and Timestamp >= MountTime
+  | summarize arg_max(MountTime, Product, Manufacturer, Serial, BusType) by ReportId, DeviceId, DeviceName, Drive, Timestamp, FileName, FolderPath, FileSize,
+      InitiatingProcessAccountName, InitiatingProcessFileName
+  | extend Ext = tolower(extract(@"\.([^.\\/]{{1,10}})$", 1, FileName))
+  | summarize Files = dcount(FolderPath), TotalBytes = sum(FileSize), Extensions = make_set(Ext, 10), SampleFiles = make_set(FileName, 10),
+      Processes = make_set(InitiatingProcessFileName, 5), First = min(Timestamp), Last = max(Timestamp)
+      by DeviceName, Drive, Product, Manufacturer, Serial, BusType, Account = InitiatingProcessAccountName
+  | where Files >= {min_files}
+  | order by Files desc
+  | take 100

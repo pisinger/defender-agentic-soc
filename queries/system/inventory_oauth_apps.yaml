@@ -1,0 +1,32 @@
+id: inventory_oauth_apps
+title: OAuth apps per privilege level, publisher verification, consent and origin
+description: 'Latest OAuthAppInfo record per app in the window (deleted apps excluded), counted per privilege level, verified publisher, admin
+  consent, app origin (internal or external) and status, with how many were added in the last 30 days, are unused for
+  90 days or hold directory roles. Shows the application attack surface for ps-hunter-apps. Counts only, no app names.'
+scenarios:
+- inventory
+- app
+- hunting
+entity_types:
+- app
+tables:
+- OAuthAppInfo
+default_hours: 168
+max_hours: 720
+footprint: oauth_app
+params: {}
+kql: |-
+  OAuthAppInfo
+  | where Timestamp between ({start} .. {end})
+  | summarize arg_max(Timestamp, PrivilegeLevel, VerifiedPublisher, IsAdminConsented, AppOrigin, AppStatus, AddedOnTime, LastUsedTime, AssignedRoles) by OAuthAppId
+  | where AppStatus !~ "Deleted"
+  | extend Verified = isnotempty(tostring(VerifiedPublisher.verifiedOn)) or isnotempty(tostring(VerifiedPublisher.displayName)),
+      HasRoles = array_length(todynamic(AssignedRoles)) > 0
+  | summarize Accounts = dcount(OAuthAppId), New30d = countif(AddedOnTime > ago(30d)),
+      Unused90d = countif(isnull(LastUsedTime) or LastUsedTime < ago(90d)), WithRoles = countif(HasRoles)
+      by PrivilegeLevel = iff(isempty(PrivilegeLevel), "Unknown", PrivilegeLevel), Verified, IsAdminConsented, AppOrigin, AppStatus
+  | project Category = "oauth_app",
+      Name = strcat(PrivilegeLevel, " privilege · ", iff(Verified, "verified", "unverified"), " publisher · ", iff(IsAdminConsented, "admin consent", "user consent")),
+      Version = strcat(AppOrigin, " / ", AppStatus), DeviceType = "app", Accounts,
+      Detail = strcat("added last 30d ", New30d, ", unused 90d ", Unused90d, ", with directory roles ", WithRoles)
+  | top 200 by Accounts desc

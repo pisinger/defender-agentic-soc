@@ -1,0 +1,61 @@
+id: data_mail_to_personal_with_attachments
+title: Internal users mailing attachments to personal mailboxes or to addresses that carry their own name
+description: Outbound messages with attachments from internal senders to consumer mail domains, per sender, flagging recipients
+  whose address contains the sender's own name tokens (mail to self) and recipients first contacted in the window, with
+  attachment count, size, file types and sample names. Forwarding work to a private mailbox is a common data-loss path; confirm
+  intent with the user, as some send personal documents legitimately.
+scenarios:
+- data
+- email
+- hunting
+entity_types:
+- user
+- file
+- domain
+tables:
+- EmailEvents
+- EmailAttachmentInfo
+default_hours: 168
+max_hours: 720
+params:
+  upns:
+    type: upn[]
+    required: false
+  min_attachments:
+    type: int
+    required: false
+    default: 1
+    min: 1
+    max: 10000
+kql: |-
+  let personal = dynamic(["gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "msn.com", "yahoo.com", "ymail.com", "icloud.com",
+      "me.com", "mac.com", "aol.com", "gmx.com", "gmx.net", "gmx.de", "web.de", "t-online.de", "proton.me", "protonmail.com", "pm.me", "tutanota.com",
+      "tuta.io", "zoho.com", "mail.com", "yandex.com", "yandex.ru", "mail.ru", "qq.com", "163.com", "126.com", "fastmail.com", "hey.com", "outlook.de",
+      "hotmail.de", "hotmail.co.uk", "yahoo.co.uk", "yahoo.de", "libero.it", "orange.fr", "free.fr", "laposte.net"]);
+  let mails = materialize(EmailEvents
+      | where Timestamp between ({start} .. {end})
+      | where EmailDirection == "Outbound" and AttachmentCount > 0
+      | where tolower(RecipientDomain) in (personal)
+      | where array_length({upns}) == 0 or SenderFromAddress in~ ({upns})
+      | extend Sender = tolower(SenderFromAddress), Recipient = tolower(RecipientEmailAddress)
+      | extend Tokens = extract_all(@"([a-z]{{3,}})", tostring(split(Sender, "@")[0])), RecipientLocal = tostring(split(Recipient, "@")[0])
+      | extend SelfNamed = array_length(Tokens) > 0 and RecipientLocal has tostring(Tokens[0])
+          and (array_length(Tokens) == 1 or RecipientLocal has tostring(Tokens[array_length(Tokens) - 1]))
+      | project Timestamp, NetworkMessageId, Sender, SenderObjectId, Recipient, RecipientDomain = tolower(RecipientDomain), SelfNamed, IsFirstContact,
+          Subject, DeliveryAction);
+  let atts = EmailAttachmentInfo
+      | where Timestamp between ({start} .. {end})
+      | where NetworkMessageId in ((mails | project NetworkMessageId))
+      | summarize Attachments = dcount(strcat(FileName, SHA256)), Bytes = sum(FileSize), FileTypes = make_set(FileType, 10),
+          FileNames = make_set(substring(FileName, 0, 100), 10) by NetworkMessageId, Recipient = tolower(RecipientEmailAddress);
+  mails
+  | join kind=leftouter atts on NetworkMessageId, Recipient
+  | summarize Messages = dcount(NetworkMessageId), Attachments = sum(Attachments), TotalMB = round(sum(Bytes) / 1048576.0, 1),
+      SelfNamedRecipients = dcountif(Recipient, SelfNamed), FirstContactRecipients = dcountif(Recipient, IsFirstContact),
+      Recipients = make_set(Recipient, 10), RecipientDomains = make_set(RecipientDomain, 10), FileTypes = make_set(FileTypes, 15),
+      SampleFiles = make_set(FileNames, 15), SampleSubjects = make_set(substring(Subject, 0, 120), 5), Delivery = make_set(DeliveryAction, 3),
+      SenderObjectId = take_any(SenderObjectId), First = min(Timestamp), Last = max(Timestamp) by Sender
+  | where Attachments >= {min_attachments} or (Attachments == 0 and Messages >= {min_attachments})
+  | extend Score = iff(SelfNamedRecipients > 0, 3, 0) + iff(FirstContactRecipients > 0, 1, 0) + iff(TotalMB >= 25, 1, 0) + iff(Messages >= 10, 1, 0)
+  | order by Score desc, TotalMB desc
+  | take 200

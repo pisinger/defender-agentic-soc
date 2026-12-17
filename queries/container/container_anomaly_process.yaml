@@ -1,0 +1,88 @@
+id: container_anomaly_process
+title: Process anomalies in a cluster (statistical)
+description: 'Tagged statistical outliers from CloudProcessEvents: CQ1_RareProcess (present in under 5% of pods), CQ3_CrossPod
+  (same process in 3+ pods across 2+ namespaces within an hour), CQ6_NewImage (images first seen in the last 2 days of the
+  window), CQ7_DeepTree (parents with 5+ distinct children), CQ2_OffHours (namespace hours with z-score below -1.5). Anomalies
+  for analyst review, never confirmed threats. Needs 3+ days of data. (CQ-Process)'
+scenarios:
+- container
+entity_types:
+- cloud
+tables:
+- CloudProcessEvents
+default_hours: 168
+max_hours: 720
+params:
+  clusters:
+    type: text[]
+    required: false
+  namespaces:
+    type: text[]
+    required: false
+kql: |-
+  let Recent = {end} - 2d;
+  let AllProc = CloudProcessEvents
+  | where Timestamp between ({start} .. {end})
+  | extend ClusterName = case(
+      isnotempty(AzureResourceId), extract(@"(?i)/(?:managedClusters|connectedClusters)/([^/]+)", 1, AzureResourceId),
+      isnotempty(AwsResourceName), extract(@"[^/]+$", 0, AwsResourceName),
+      isnotempty(GcpFullResourceName), extract(@"[^/]+$", 0, GcpFullResourceName),
+      "unknown"),
+      Platform = case(
+      AzureResourceId has "/managedClusters/", "AKS",
+      AzureResourceId has "/connectedClusters/", "Arc",
+      isnotempty(AwsResourceName), "EKS",
+      isnotempty(GcpFullResourceName), "GKE",
+      "Unknown")
+  | where array_length({clusters}) == 0 or ClusterName in~ ({clusters})
+  | where array_length({namespaces}) == 0 or KubernetesNamespace in~ ({namespaces})
+  ;
+  let TotalPods = toscalar(AllProc | summarize dcount(KubernetesPodName));
+  let CQ1 = AllProc
+      | summarize ExecCount = count(), PodCount = dcount(KubernetesPodName), Namespaces = make_set(KubernetesNamespace, 5),
+          SampleCmdLines = make_set(ProcessCommandLine, 3), Images = make_set(ContainerImageName, 3) by ProcessName
+      | extend PodPenetration = round(todouble(PodCount) / todouble(TotalPods) * 100, 2)
+      | where PodPenetration < 5.0 and ExecCount >= 2
+      | where ProcessName !in ("pause", "tini", "dumb-init")
+      | top 20 by PodPenetration asc
+      | extend QueryTag = "CQ1_RareProcess";
+  let CQ3 = AllProc
+      | where ProcessName !in ("pause", "sh", "bash", "node", "python", "python3", "java", "dotnet", "nginx", "envoy", "coredns")
+      | summarize PodCount = dcount(KubernetesPodName), NamespaceCount = dcount(KubernetesNamespace), Pods = make_set(KubernetesPodName, 10),
+          Namespaces = make_set(KubernetesNamespace, 5), ImageCount = dcount(ContainerImageName), Images = make_set(ContainerImageName, 5),
+          SampleCmdLines = make_set(ProcessCommandLine, 3), TimeSpan = datetime_diff('minute', max(Timestamp), min(Timestamp))
+          by ProcessName
+      | where PodCount >= 3 and NamespaceCount >= 2 and TimeSpan < 60
+      | top 10 by PodCount desc
+      | extend QueryTag = "CQ3_CrossPod";
+  let BaselineImages = AllProc
+      | where Timestamp < Recent
+      | distinct ContainerImageName;
+  let CQ6 = AllProc
+      | where Timestamp >= Recent
+      | where isnotempty(ContainerImageName)
+      | join kind=leftanti BaselineImages on ContainerImageName
+      | summarize FirstSeen = min(Timestamp), PodCount = dcount(KubernetesPodName), Namespaces = make_set(KubernetesNamespace, 5),
+          ProcessCount = count(), TopProcesses = make_set(ProcessName, 10) by ContainerImageName
+      | top 10 by PodCount desc
+      | extend QueryTag = "CQ6_NewImage";
+  let CQ7 = AllProc
+      | where isnotempty(ParentProcessName) and ParentProcessName != ProcessName
+      | summarize ChildCount = dcount(ProcessName), ChildProcesses = make_set(ProcessName, 20), SampleCmdLines = make_set(ProcessCommandLine, 5),
+          Pods = make_set(KubernetesPodName, 5) by ParentProcessName, KubernetesNamespace, ContainerImageName
+      | where ChildCount >= 5
+      | top 10 by ChildCount desc
+      | extend QueryTag = "CQ7_DeepTree", ProcessName = ParentProcessName;
+  let HourlyStats = AllProc
+      | extend HourOfDay = hourofday(Timestamp)
+      | summarize HourlyCount = count() by HourOfDay, KubernetesNamespace;
+  let CQ2 = HourlyStats
+      | join kind=inner (HourlyStats | summarize AvgCount = avg(HourlyCount), StdDev = stdev(HourlyCount) by KubernetesNamespace) on KubernetesNamespace
+      | extend ZScore = iff(StdDev > 0, todouble(HourlyCount - AvgCount) / StdDev, 0.0)
+      | where ZScore < -1.5 and HourlyCount > 0
+      | top 10 by ZScore asc
+      | extend QueryTag = "CQ2_OffHours", ProcessName = strcat("Hour:", tostring(HourOfDay)), ExecCount = HourlyCount;
+  union CQ1, CQ3, CQ6, CQ7, CQ2
+  | project QueryTag, ProcessName, ExecCount, PodPenetration, PodCount, NamespaceCount, ChildCount, TimeSpan, ContainerImageName,
+      KubernetesNamespace, ZScore, HourOfDay, FirstSeen, Namespaces, Pods, Images, ChildProcesses, TopProcesses, SampleCmdLines
+  | take 100

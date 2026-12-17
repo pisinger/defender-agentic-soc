@@ -1,0 +1,23 @@
+id: inventory_data_sources_defender_discover
+title: Discover Defender Advanced Hunting tables with data (union *)
+description: Every Advanced Hunting table with a Timestamp column that has records in the window (default 24 h), found with
+  union * instead of a fixed list, so new tables (for example new Cloud* or agent tables) show up without a code change. Snapshot
+  tables without Timestamp come from inventory_data_sources_defender_state.
+scenarios:
+- inventory
+- hunting
+entity_types:
+- data_source
+tables: []
+default_hours: 24
+max_hours: 48
+footprint: data_source
+params: {}
+kql: |-
+  union withsource=TableName *
+  | where Timestamp between ({start} .. {end})
+  | summarize Events = count(), LastRecord = max(Timestamp) by TableName
+  | extend Category = "data_source", Name = TableName, Version = "defender", DeviceType = "records/window",
+      Detail = strcat("last record ", format_datetime(LastRecord, "yyyy-MM-dd HH:mm"), " UTC (discovered)")
+  | project Category, Name, Version, DeviceType, Events, Detail
+  | sort by Events desc

@@ -1,0 +1,48 @@
+id: network_new_listening_ports
+title: New listening ports and services against baseline
+description: 'Non-loopback listening sockets (device, port, process) that the device did not open in the preceding baseline_days,
+  with fleet prevalence of the port and process pair and a flag for processes in user-writable folders. Backdoors, bind shells
+  and rogue services show up here; so do updates, new software and services that rarely restart, so rare pairs and odd paths
+  are the leads.'
+scenarios:
+- network
+- hunting
+- device
+entity_types:
+- device
+tables:
+- DeviceNetworkEvents
+default_hours: 24
+max_hours: 168
+params:
+  devices:
+    type: device[]
+    required: false
+  baseline_days:
+    type: int
+    required: false
+    default: 14
+    min: 1
+    max: 23
+kql: |-
+  let listen = (t0: datetime, t1: datetime) {{
+      DeviceNetworkEvents
+      | where Timestamp between (t0 .. t1)
+      | where ActionType == "ListeningConnectionCreated"
+      | where isnotempty(LocalPort) and LocalIP !in ("127.0.0.1", "::1") and LocalIP !startswith "127."
+      | extend Process = tolower(InitiatingProcessFileName)
+  }};
+  let baseline = listen({start} - {baseline_days} * 1d, {start}) | summarize by DeviceId, LocalPort, Process;
+  let window = materialize(listen({start}, {end}));
+  let prevalence = window | summarize FleetDevices = dcount(DeviceId) by LocalPort, Process;
+  window
+  | where array_length({devices}) == 0 or DeviceName in~ ({devices})
+  | join kind=leftanti baseline on DeviceId, LocalPort, Process
+  | summarize Events = count(), LocalIPs = make_set(LocalIP, 3), Protocols = make_set(Protocol, 2), FolderPath = take_any(InitiatingProcessFolderPath),
+      Accounts = make_set(InitiatingProcessAccountName, 3), SampleCommand = take_any(substring(InitiatingProcessCommandLine, 0, 200)), First = min(Timestamp), Last = max(Timestamp)
+      by DeviceName, LocalPort, Process
+  | join kind=leftouter prevalence on LocalPort, Process
+  | extend AllInterfaces = tostring(LocalIPs) has_any ("0.0.0.0", "\"::\""), UserWritablePath = FolderPath matches regex @"(?i)(\\users\\|\\appdata\\|\\temp\\|\\programdata\\|\\downloads\\|^/tmp/|^/dev/shm/|^/var/tmp/|^/home/)"
+  | project DeviceName, LocalPort, Protocols, Process, FolderPath, UserWritablePath, AllInterfaces, FleetDevices, LocalIPs, Accounts, SampleCommand, Events, First, Last
+  | order by UserWritablePath desc, FleetDevices asc, First desc
+  | take 200

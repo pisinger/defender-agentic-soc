@@ -1,0 +1,62 @@
+id: device_security_tampering
+title: Security tool tampering and log clearing
+description: 'Attempts to weaken endpoint defences: Defender tamper-protection events, Defender exclusion and disable-policy
+  registry writes, Set-/Add-MpPreference exclusions or disable switches, stopping or deleting Defender or Sense services,
+  definition removal, firewall disablement, and event log or audit policy clearing. Exclusions pushed by policy agents are
+  common; unusual actors and command-line changes are the leads.'
+scenarios:
+- device
+- hunting
+entity_types:
+- device
+tables:
+- DeviceEvents
+- DeviceRegistryEvents
+- DeviceProcessEvents
+default_hours: 168
+max_hours: 720
+params:
+  devices:
+    type: device[]
+    required: false
+kql: |-
+  union
+  (DeviceEvents
+  | where Timestamp between ({start} .. {end})
+  | where array_length({devices}) == 0 or DeviceName has_any ({devices})
+  | where ActionType == "TamperingAttempt"
+  | extend AF = parse_json(AdditionalFields)
+  | project Timestamp, DeviceName, Category = "Tamper protection event", Actor = InitiatingProcessFileName, Account = InitiatingProcessAccountName,
+      Detail = strcat(tostring(AF.TamperingAction), " ", tostring(AF.Target), " status=", tostring(AF.Status), " ", InitiatingProcessCommandLine)),
+  (DeviceRegistryEvents
+  | where Timestamp between ({start} .. {end})
+  | where array_length({devices}) == 0 or DeviceName has_any ({devices})
+  | where ActionType in ("RegistryValueSet", "RegistryKeyCreated")
+  | where RegistryKey has "\\Windows Defender"
+  | where RegistryKey has "\\Exclusions" or RegistryValueName in~ ("DisableAntiSpyware", "DisableAntiVirus", "DisableRealtimeMonitoring", "DisableBehaviorMonitoring",
+      "DisableIOAVProtection", "DisableScriptScanning", "DisableOnAccessProtection", "DisableBlockAtFirstSeen", "SpynetReporting", "SubmitSamplesConsent",
+      "TamperProtection", "DisableRoutinelyTakingAction", "ForceDefenderPassiveMode")
+  | where not(InitiatingProcessFileName in~ ("msmpeng.exe", "mpdefendercoreservice.exe"))
+  | project Timestamp, DeviceName, Category = iff(RegistryKey has "\\Exclusions", "Defender exclusion (registry)", "Defender disable setting (registry)"),
+      Actor = InitiatingProcessFileName, Account = InitiatingProcessAccountName,
+      Detail = strcat(RegistryKey, " | ", RegistryValueName, " = ", RegistryValueData)),
+  (DeviceProcessEvents
+  | where Timestamp between ({start} .. {end})
+  | where array_length({devices}) == 0 or DeviceName has_any ({devices})
+  | extend Cmd = tolower(ProcessCommandLine)
+  | extend Category = case(
+      Cmd has_any ("set-mppreference", "add-mppreference") and Cmd has_any ("-exclusion", "-disable", "-tamper", "-submitsamplesconsent 2", "-mapsreporting 0"), "Defender preference change",
+      FileName in~ ("sc.exe", "net.exe", "net1.exe") and Cmd has_any (" stop ", " delete ", " config ") and Cmd has_any ("windefend", "sense", "wdboot", "wdfilter", "wdnisdrv", "wdnissvc", "mpssvc", "eventlog"), "Security service stop/delete",
+      FileName =~ "mpcmdrun.exe" and Cmd has "-removedefinitions", "Defender definitions removed",
+      FileName =~ "netsh.exe" and Cmd has "firewall" and Cmd has_any ("state off", "opmode disable"), "Firewall disabled",
+      FileName =~ "wevtutil.exe" and Cmd has_any (" cl ", " clear-log"), "Event log cleared",
+      Cmd has_any ("clear-eventlog", "remove-eventlog", "limit-eventlog"), "Event log cleared",
+      FileName =~ "auditpol.exe" and Cmd has_any ("/clear", "/remove", "disable"), "Audit policy weakened",
+      FileName =~ "fltmc.exe" and Cmd has "unload", "Filter driver unloaded",
+      "")
+  | where isnotempty(Category)
+  | project Timestamp, DeviceName, Category, Actor = InitiatingProcessFileName, Account = AccountName, Detail = ProcessCommandLine)
+  | summarize Events = count(), First = min(Timestamp), Last = max(Timestamp), Accounts = make_set(Account, 5)
+      by DeviceName, Category, Actor = tolower(Actor), Detail = substring(Detail, 0, 300)
+  | order by Category startswith "Defender exclusion" asc, Last desc
+  | take 200

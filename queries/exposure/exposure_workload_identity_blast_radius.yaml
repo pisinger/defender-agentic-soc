@@ -1,0 +1,99 @@
+id: exposure_workload_identity_blast_radius
+title: Blast radius of service principals and managed identities (Exposure Graph)
+description: Ranks service principals and managed identities by what they can reach in the Exposure Graph within max_hops
+  (critical assets, key vaults, storage, compute, resource groups) and by the roles on their direct edges (high-privilege
+  Azure roles, write-level Graph application permissions, over-provisioned or inactive assignments). Optional app_ids scope
+  matches the application (client) ID. A prioritisation aid for app and workload findings; edges show possible access, not use. A run without parameters also feeds the daily exposure_priority footprint ranking (P1 score >= 200, P2 >= 120).
+scenarios:
+- exposure
+- hunting
+- app
+entity_types:
+- app
+- cloud
+tables:
+- ExposureGraphNodes
+- ExposureGraphEdges
+default_hours: 24
+max_hours: 720
+state_table: true
+footprint: exposure_priority
+params:
+  app_ids:
+    type: guid[]
+    required: false
+  max_criticality:
+    type: int
+    required: false
+    default: 1
+    min: 0
+    max: 3
+  max_hops:
+    type: int
+    required: false
+    default: 2
+    min: 1
+    max: 3
+  top:
+    type: int
+    required: false
+    default: 50
+    min: 1
+    max: 200
+kql: |-
+  let MaxCrit = {max_criticality};
+  let AppIds = {app_ids};
+  let WorkloadLabels = dynamic(["serviceprincipal", "managedidentity"]);
+  let AccessLabels = dynamic(["member of", "has role on", "has permissions to", "can authenticate as", "can authenticate to",
+      "can impersonate as", "has credentials of", "contains"]);
+  let HighAzureRoles = dynamic(["Owner", "Contributor", "User Access Administrator", "Role Based Access Control Administrator",
+      "Key Vault Administrator", "Key Vault Secrets Officer", "Key Vault Secrets User", "Key Vault Crypto Officer", "Storage Blob Data Owner",
+      "Storage Account Contributor", "Virtual Machine Contributor", "Virtual Machine Administrator Login", "Microsoft Sentinel Contributor"]);
+  let Nodes = ExposureGraphNodes
+      | extend CritLevel = toint(NodeProperties.rawData.criticalityLevel.criticalityLevel), AppId = tolower(tostring(NodeProperties.rawData.appId)),
+          DisplayName = coalesce(tostring(NodeProperties.rawData.accountDisplayName), NodeName), EntraRoles = NodeProperties.rawData.assignedRoles
+      | project NodeId, NodeName, NodeLabel, CritLevel, AppId, DisplayName, EntraRoles;
+  let Workloads = Nodes
+      | where NodeLabel in (WorkloadLabels)
+      | where array_length(AppIds) == 0 or AppId in~ (AppIds);
+  let Direct = ExposureGraphEdges
+      | where EdgeLabel in ("has permissions to", "has role on")
+      | where SourceNodeId in ((Workloads | project NodeId))
+      | extend P = EdgeProperties.rawData
+      | extend Roles = array_concat(
+          coalesce(extract_all(@'"name":"([^"]+)"', tostring(P.permissions.roles)), dynamic([])),
+          coalesce(extract_all(@'"roleValue":"([^"]+)"', tostring(P.roles.rolePermissions)), dynamic([]))),
+          AppPerms = coalesce(extract_all(@'"permissionValue":"([^"]+)"', tostring(P.applicationPermissions.permissions)), dynamic([])),
+          OverProvisioned = tobool(P.isOverProvisioned), Inactive = tobool(P.isIdentityInactive)
+      | summarize AzureRoles = make_set(Roles, 20), HighAzureRoleEdges = countif(array_length(set_intersect(Roles, HighAzureRoles)) > 0),
+          AppPermissions = make_set(AppPerms, 30), OverProvisionedEdges = countif(OverProvisioned == true), Inactive = max(toint(Inactive))
+          by NodeId = SourceNodeId;
+  let Reach = ExposureGraphEdges
+      | where EdgeLabel in (AccessLabels)
+      | project SourceNodeId, TargetNodeId, EdgeLabel
+      | make-graph SourceNodeId --> TargetNodeId with Nodes on NodeId
+      | graph-match (s)-[e*1..{max_hops}]->(t)
+          where s.NodeLabel in (WorkloadLabels) and not(t.NodeLabel in ("user", "group", "serviceprincipal", "managedidentity", "Microsoft Entra OAuth App"))
+          project NodeId = s.NodeId, TId = t.NodeId, TName = t.NodeName, TLabel = t.NodeLabel, TCrit = t.CritLevel
+      | where NodeId in ((Workloads | project NodeId))
+      | summarize Reachable = dcount(TId), CriticalTargets = dcountif(TId, TCrit <= MaxCrit),
+          KeyVaults = dcountif(TId, TLabel == "microsoft.keyvault/vaults"), Storage = dcountif(TId, TLabel == "microsoft.storage/storageaccounts"),
+          Compute = dcountif(TId, TLabel in ("device", "microsoft.compute/virtualmachines")), ResourceGroups = dcountif(TId, TLabel == "resourcegroups"),
+          CriticalSample = make_set_if(substring(TName, 0, 80), TCrit <= MaxCrit, 8), TargetTypes = make_set(TLabel, 10) by NodeId;
+  Workloads
+  | join kind=leftouter Direct on NodeId
+  | join kind=leftouter Reach on NodeId
+  | where isnotnull(Reachable) or isnotnull(AzureRoles) or array_length(EntraRoles) > 0
+  | mv-apply perm = AppPermissions to typeof(string) on (
+      summarize WriteAppPermissions = make_set_if(perm, perm matches regex @"(?i)(ReadWrite|FullControl|full_access|Send|Manage|RoleManagement|AppRoleAssignment)", 15))
+  | extend PriorityScore = min_of(coalesce(CriticalTargets, 0) * 10, 100) + min_of(coalesce(KeyVaults, 0) * 10, 40) + min_of(coalesce(Storage, 0) * 3, 20)
+      + min_of(coalesce(Compute, 0) * 5, 30) + min_of(coalesce(HighAzureRoleEdges, 0) * 10, 50) + min_of(array_length(WriteAppPermissions) * 10, 50)
+      + min_of(array_length(EntraRoles) * 15, 45) + iff(coalesce(OverProvisionedEdges, 0) > 0, 15, 0) + iff(Inactive == 1, 15, 0)
+      + (3 - min_of(coalesce(CritLevel, 3), 3)) * 10
+  | project Identity = substring(DisplayName, 0, 120), IdentityType = NodeLabel, AppId, PriorityScore, IdentityCrit = CritLevel, EntraRoles,
+      AzureRoles, HighAzureRoleEdges, WriteAppPermissions, OverProvisionedEdges, Inactive, Reachable, CriticalTargets, KeyVaults, Storage, Compute,
+      ResourceGroups, CriticalSample, TargetTypes
+  | top {top} by PriorityScore desc
+  | extend Priority = case(PriorityScore >= 200, "P1", PriorityScore >= 120, "P2", "P3")
+  | extend Category = "exposure_priority", Name = iff(isnotempty(AppId), strcat("app:", AppId), strcat("cloud:", Identity)), DeviceType = IdentityType, Score = PriorityScore,
+      Detail = substring(strcat(Priority, " score ", PriorityScore, " ", Identity, "; critical targets ", coalesce(CriticalTargets, 0), "; key vaults ", coalesce(KeyVaults, 0), "; high Azure roles ", coalesce(HighAzureRoleEdges, 0), "; write app permissions ", array_length(WriteAppPermissions), "; Entra roles ", array_length(EntraRoles), "; inactive ", coalesce(Inactive, 0)), 0, 300)

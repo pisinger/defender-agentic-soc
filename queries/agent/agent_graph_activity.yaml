@@ -1,0 +1,39 @@
+id: agent_graph_activity
+title: Graph activity of agent identities and agent users
+description: 'Microsoft Graph calls by the agent identities (ApplicationId / ServicePrincipalId) or agent users (AccountObjectId):
+  calls and failures per method and API family, writes, and families not seen in the preceding baseline. Empty is common for
+  agents that act through other identities. (Q8, Q10, Q38)'
+scenarios:
+- agent
+entity_types:
+- agent
+tables:
+- GraphAPIAuditEvents
+default_hours: 168
+max_hours: 720
+params:
+  identity_ids:
+    type: guid[]
+    required: true
+  baseline_days:
+    type: int
+    required: false
+    default: 23
+    min: 1
+    max: 23
+kql: |-
+  let calls = GraphAPIAuditEvents
+      | where Timestamp between (({start} - {baseline_days} * 1d) .. {end})
+      | where ApplicationId in ({identity_ids}) or ServicePrincipalId in ({identity_ids}) or AccountObjectId in ({identity_ids})
+      | extend Family = extract(@"/(?:v1\.0|beta)/+([^/?]+(?:/+[^/?]+)?)", 1, RequestUri)
+      | extend Family = replace_regex(replace_regex(Family, @"/+", "/"), @"[0-9a-fA-F]{{8}}-[0-9a-fA-F]{{4}}-[0-9a-fA-F]{{4}}-[0-9a-fA-F]{{4}}-[0-9a-fA-F]{{12}}", "{{id}}")
+      | extend Caller = coalesce(AccountObjectId, ApplicationId);
+  let known = calls | where Timestamp < {start} | distinct Caller, RequestMethod, Family;
+  calls
+  | where Timestamp >= {start}
+  | summarize Calls = count(), Failed = countif(toint(ResponseStatusCode) >= 400), First = min(Timestamp), Last = max(Timestamp) by Caller, RequestMethod, Family
+  | join kind=leftouter (known | extend Known = true) on Caller, RequestMethod, Family
+  | extend NewFamily = isempty(Known), Write = RequestMethod in ("POST", "PUT", "PATCH", "DELETE")
+  | project Caller, RequestMethod, Family, Calls, Failed, Write, NewFamily, First, Last
+  | order by NewFamily desc, Write desc, Calls desc
+  | take 50

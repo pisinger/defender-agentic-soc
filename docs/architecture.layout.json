@@ -1,0 +1,327 @@
+{
+  "title": "Defender agentic SOC: Foundry agents, one Defender MCP, shared PostgreSQL state",
+  "description": "25 Foundry agents share one Defender MCP. The Jobs Function App dispatches incidents and runs schedules, including separate daily Server and Workstation CVE snapshot refreshes. Logic Apps can start agents or serve as HITL tools.",
+  "width": 2110,
+  "height": 980,
+  "groups": [
+    {
+      "x": 30,
+      "y": 150,
+      "w": 360,
+      "h": 700,
+      "label": "OPTIONAL LOGIC APPS",
+      "fill": "#fbf8f2",
+      "stroke": "#b39a73",
+      "dashed": true
+    },
+    {
+      "x": 415,
+      "y": 150,
+      "w": 1275,
+      "h": 700,
+      "label": "AZURE RESOURCE GROUP",
+      "fill": "#f7f9fb",
+      "stroke": "#8498a5"
+    },
+    {
+      "x": 1715,
+      "y": 150,
+      "w": 370,
+      "h": 480,
+      "label": "MICROSOFT DEFENDER",
+      "fill": "#f1f7f8",
+      "stroke": "#6b9aa1"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "la-run",
+      "x": 50,
+      "y": 200,
+      "w": 320,
+      "h": 270,
+      "title": "Incident playbooks",
+      "icon": "logic-apps",
+      "lines": [
+        "In sample (Consumption)",
+        "Sentinel incident trigger",
+        "Manual HTTP trigger",
+        "Starts an agent run",
+        "Apply: gated write-back"
+      ]
+    },
+    {
+      "id": "la-hitl",
+      "x": 50,
+      "y": 540,
+      "w": 320,
+      "h": 280,
+      "title": "HITL workflows",
+      "icon": "logic-apps",
+      "lines": [
+        "Pattern, not wired yet",
+        "Logic Apps Standard",
+        "Workflows as MCP tools",
+        "MCP server is preview",
+        "Agent asks, human approves"
+      ]
+    },
+    {
+      "id": "foundry",
+      "x": 445,
+      "y": 200,
+      "w": 540,
+      "h": 300,
+      "title": "Microsoft Foundry",
+      "icon": "foundry-agents",
+      "lines": [
+        "25 agents, one shared Defender MCP",
+        "Incident orchestrator + 7 A2A specialists",
+        "Hunting orchestrator + 7 A2A hunters",
+        "8 standalone: timers, routines, on demand",
+        "Shared guardrails, JSON output per role"
+      ]
+    },
+    {
+      "id": "mcp",
+      "x": 1085,
+      "y": 200,
+      "w": 560,
+      "h": 170,
+      "title": "MCP Function App",
+      "icon": "functions",
+      "lines": [
+        "Defender tools + named queries + CVE snapshot reader",
+        "Validation, caching, error handling",
+        "Gated writes: comment, tags, escalation, alerts"
+      ]
+    },
+    {
+      "id": "jobs",
+      "x": 1085,
+      "y": 410,
+      "w": 540,
+      "h": 200,
+      "title": "Jobs Function App (dispatcher)",
+      "icon": "functions",
+      "lines": [
+        "Incident dispatcher, every 5 min",
+        "Starts orchestrator, resumes saved runs",
+        "Hunts: 6-hourly, nightly, follow-ups",
+        "Daily and weekly agent timers",
+        "CVE snapshots: Server 05:45, Workstation 06:45 UTC"
+      ]
+    },
+    {
+      "id": "storage",
+      "x": 445,
+      "y": 660,
+      "w": 600,
+      "h": 160,
+      "title": "Azure Storage",
+      "icon": "storage",
+      "lines": [
+        "Queues: incident-dispatch, hunt-followups",
+        "Table: dispatcher watermark and counters",
+        "Blob: archived agent reports"
+      ]
+    },
+    {
+      "id": "postgres",
+      "x": 1085,
+      "y": 660,
+      "w": 580,
+      "h": 160,
+      "title": "PostgreSQL (Entra-only)",
+      "icon": "postgresql",
+      "lines": [
+        "Investigation memory, entity history, query cache",
+        "Incident dispatch ledger: claim, resume, status",
+        "Hunts, campaigns, follow-ups, tenant context",
+        "Current top-100 CVE cohorts by device type"
+      ]
+    },
+    {
+      "id": "graph",
+      "x": 1740,
+      "y": 200,
+      "w": 320,
+      "h": 170,
+      "title": "Microsoft Graph",
+      "icon": "microsoft-graph",
+      "lines": [
+        "Security API",
+        "Incidents, hunting, alerts"
+      ]
+    },
+    {
+      "id": "defender",
+      "x": 1740,
+      "y": 430,
+      "w": 320,
+      "h": 175,
+      "title": "Defender XDR",
+      "icon": "microsoft-defender",
+      "lines": [
+        "Incidents + alerts",
+        "Advanced Hunting",
+        "Hunt alerts feed incidents"
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "points": [
+        [
+          985,
+          285
+        ],
+        [
+          1085,
+          285
+        ]
+      ],
+      "label": "MCP",
+      "label_x": 1035,
+      "label_y": 273
+    },
+    {
+      "points": [
+        [
+          1645,
+          285
+        ],
+        [
+          1740,
+          285
+        ]
+      ]
+    },
+    {
+      "from": "graph",
+      "to": "defender",
+      "from_port": "bottom",
+      "to_port": "top"
+    },
+    {
+      "points": [
+        [
+          1085,
+          460
+        ],
+        [
+          985,
+          460
+        ]
+      ],
+      "label": "starts runs",
+      "label_x": 1035,
+      "label_y": 448
+    },
+    {
+      "points": [
+        [
+          1085,
+          560
+        ],
+        [
+          1030,
+          560
+        ],
+        [
+          1030,
+          660
+        ]
+      ],
+      "label": "queue",
+      "label_x": 1058,
+      "label_y": 548
+    },
+    {
+      "points": [
+        [
+          1335,
+          610
+        ],
+        [
+          1335,
+          660
+        ]
+      ],
+      "label": "dispatch ledger",
+      "label_x": 1400,
+      "label_y": 640
+    },
+    {
+      "points": [
+        [
+          1638,
+          370
+        ],
+        [
+          1638,
+          660
+        ]
+      ]
+    },
+    {
+      "points": [
+        [
+          370,
+          330
+        ],
+        [
+          445,
+          330
+        ]
+      ],
+      "label": "starts",
+      "label_x": 407,
+      "label_y": 318
+    },
+    {
+      "points": [
+        [
+          500,
+          500
+        ],
+        [
+          500,
+          620
+        ],
+        [
+          370,
+          620
+        ]
+      ],
+      "dashed": true
+    }
+  ],
+  "texts": [
+    {
+      "x": 1630,
+      "y": 640,
+      "text": "memory",
+      "size": 15,
+      "color": "#3d607c",
+      "anchor": "end"
+    },
+    {
+      "x": 510,
+      "y": 575,
+      "text": "MCP tool call (HITL)",
+      "size": 15,
+      "color": "#3d607c",
+      "anchor": "start"
+    },
+    {
+      "x": 2075,
+      "y": 965,
+      "text": "Azure service icons © Microsoft",
+      "size": 11,
+      "color": "#53697b",
+      "anchor": "end"
+    }
+  ],
+  "footer": "Also deployed: Key Vault, Application Insights. Lab: public endpoints and a Functions key for MCP; no Private Endpoints or Easy Auth. AGENT_FULL_BLOCK pauses every automatic start. Dashed: optional pattern, not in the sample."
+}

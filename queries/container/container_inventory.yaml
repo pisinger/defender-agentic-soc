@@ -1,0 +1,64 @@
+id: container_inventory
+title: 'Cluster inventory: namespaces, images and rare processes'
+description: 'Three sections from CloudProcessEvents: Namespace (pods, containers, images, processes, unique processes, first/last
+  event per namespace), Image (processes, pods, namespaces and top processes per image, top 30), RareProcess (processes with
+  at most 3 executions, with pods, namespaces, sample command line and images, top 50). Baseline context for threat findings.
+  (MQ1-Pass2, replaces Q1, Q2, Q7, Q8)'
+scenarios:
+- container
+entity_types:
+- cloud
+tables:
+- CloudProcessEvents
+default_hours: 168
+max_hours: 720
+params:
+  clusters:
+    type: text[]
+    required: false
+  namespaces:
+    type: text[]
+    required: false
+  pods:
+    type: text[]
+    required: false
+kql: |-
+  let AllProcesses = CloudProcessEvents
+  | where Timestamp between ({start} .. {end})
+  | extend ClusterName = case(
+      isnotempty(AzureResourceId), extract(@"(?i)/(?:managedClusters|connectedClusters)/([^/]+)", 1, AzureResourceId),
+      isnotempty(AwsResourceName), extract(@"[^/]+$", 0, AwsResourceName),
+      isnotempty(GcpFullResourceName), extract(@"[^/]+$", 0, GcpFullResourceName),
+      "unknown"),
+      Platform = case(
+      AzureResourceId has "/managedClusters/", "AKS",
+      AzureResourceId has "/connectedClusters/", "Arc",
+      isnotempty(AwsResourceName), "EKS",
+      isnotempty(GcpFullResourceName), "GKE",
+      "Unknown")
+  | where array_length({clusters}) == 0 or ClusterName in~ ({clusters})
+  | where array_length({namespaces}) == 0 or KubernetesNamespace in~ ({namespaces})
+  | where array_length({pods}) == 0 or KubernetesPodName in~ ({pods})
+  ;
+  let ns = AllProcesses
+  | summarize PodCount = dcount(KubernetesPodName), ContainerCount = dcount(ContainerId), ImageCount = dcount(ContainerImageName),
+      ProcessCount = count(), UniqueProcesses = dcount(ProcessName), Images = make_set(ContainerImageName, 10),
+      EarliestEvent = min(Timestamp), LatestEvent = max(Timestamp) by ClusterName, KubernetesNamespace
+  | extend Section = "Namespace";
+  let img = AllProcesses
+  | summarize ProcessCount = count(), UniqueProcesses = dcount(ProcessName), TopProcesses = make_set(ProcessName, 10),
+      PodCount = dcount(KubernetesPodName), NamespaceCount = dcount(KubernetesNamespace) by ClusterName, ContainerImageName
+  | sort by ProcessCount desc
+  | take 30
+  | extend Section = "Image";
+  let rare = AllProcesses
+  | summarize ExecutionCount = count(), Pods = make_set(KubernetesPodName, 5), Namespaces = make_set(KubernetesNamespace, 5),
+      SampleCmdLine = take_any(ProcessCommandLine), Images = make_set(ContainerImageName, 5) by ClusterName, ProcessName
+  | where ExecutionCount <= 3
+  | sort by ExecutionCount asc
+  | take 50
+  | extend Section = "RareProcess";
+  union ns, img, rare
+  | project Section, ClusterName, KubernetesNamespace, ContainerImageName, ProcessName, PodCount, ContainerCount, ImageCount,
+      NamespaceCount, ProcessCount, UniqueProcesses, ExecutionCount, TopProcesses, Images, Pods, Namespaces, SampleCmdLine,
+      EarliestEvent, LatestEvent

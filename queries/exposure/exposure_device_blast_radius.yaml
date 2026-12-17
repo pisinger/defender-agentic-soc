@@ -1,0 +1,104 @@
+id: exposure_device_blast_radius
+title: Blast radius of compromised or vulnerable devices (Exposure Graph)
+description: For the devices passed in devices, or by default devices with high severity alerts in the window or with
+  exploitable CVEs and a High exposure level, follows Exposure Graph edges from the device to identities it holds credentials,
+  cookies or keys of, frequent logons and managed identities, then their access edges up to max_hops. Ranks devices by
+  exposed identities and reachable critical assets so device incidents with the widest blast radius are worked first. A run without parameters also feeds the daily exposure_priority footprint ranking (P1 score >= 200, P2 >= 120).
+scenarios:
+- exposure
+- hunting
+- device
+entity_types:
+- device
+tables:
+- ExposureGraphNodes
+- ExposureGraphEdges
+- AlertEvidence
+- AlertInfo
+- DeviceInfo
+- DeviceTvmSoftwareVulnerabilities
+- DeviceTvmSoftwareVulnerabilitiesKB
+default_hours: 168
+max_hours: 720
+footprint: exposure_priority
+params:
+  devices:
+    type: device[]
+    required: false
+  max_criticality:
+    type: int
+    required: false
+    default: 1
+    min: 0
+    max: 3
+  max_hops:
+    type: int
+    required: false
+    default: 3
+    min: 2
+    max: 4
+  top:
+    type: int
+    required: false
+    default: 50
+    min: 1
+    max: 200
+kql: |-
+  let MaxCrit = {max_criticality};
+  let DeviceLabels = dynamic(["device", "microsoft.compute/virtualmachines"]);
+  let IdentityLabels = dynamic(["user", "group", "serviceprincipal", "managedidentity", "Microsoft Entra OAuth App"]);
+  let Labels = dynamic(["has credentials of", "frequently logged in by", "can authenticate as", "contains", "member of", "has role on",
+      "has permissions to", "can authenticate to", "can impersonate as"]);
+  let HighAlertDevices = AlertEvidence
+      | where Timestamp between ({start} .. {end})
+      | where isnotempty(DeviceId)
+      | join kind=inner (AlertInfo | where Timestamp between ({start} .. {end}) | where Severity == "High" | project AlertId) on AlertId
+      | summarize HighAlerts = dcount(AlertId) by DeviceId;
+  let DeviceSnap = DeviceInfo
+      | where Timestamp between ({start} .. {end})
+      | summarize arg_max(Timestamp, DeviceName, ExposureLevel, IsInternetFacing) by DeviceId
+      | extend DeviceKey = tolower(tostring(split(DeviceName, ".")[0]));
+  let ExploitableHigh = DeviceTvmSoftwareVulnerabilities
+      | where DeviceId in ((DeviceSnap | where ExposureLevel == "High" | project DeviceId))
+      | join kind=inner (DeviceTvmSoftwareVulnerabilitiesKB | where IsExploitAvailable == 1 | project CveId) on CveId
+      | summarize ExploitableCves = dcount(CveId) by DeviceId;
+  let Seeds = DeviceSnap
+      | join kind=leftouter HighAlertDevices on DeviceId
+      | join kind=leftouter ExploitableHigh on DeviceId
+      | where coalesce(HighAlerts, 0) > 0 or coalesce(ExploitableCves, 0) > 0 or DeviceName in~ ({devices}) or DeviceKey in~ ({devices})
+      | summarize HighAlerts = max(HighAlerts), ExploitableCves = max(ExploitableCves), ExposureLevel = take_any(ExposureLevel),
+          IsInternetFacing = max(toint(IsInternetFacing)) by DeviceKey;
+  let Nodes = ExposureGraphNodes
+      | extend CritLevel = toint(NodeProperties.rawData.criticalityLevel.criticalityLevel),
+          DisplayName = coalesce(tostring(NodeProperties.rawData.accountUpn), tostring(NodeProperties.rawData.accountDisplayName), NodeName),
+          DeviceKey = iff(NodeLabel in (DeviceLabels), tolower(tostring(split(NodeName, ".")[0])), "")
+      | project NodeId, NodeName, NodeLabel, CritLevel, DisplayName, DeviceKey;
+  let SeedNodes = Nodes
+      | where NodeLabel in (DeviceLabels)
+      | join kind=leftouter (Seeds | extend IsSeed = true) on DeviceKey
+      | where (array_length({devices}) > 0 and (NodeName in~ ({devices}) or DeviceKey in~ ({devices})))
+          or (array_length({devices}) == 0 and IsSeed == true);
+  ExposureGraphEdges
+  | where EdgeLabel in (Labels)
+  | project SourceNodeId, TargetNodeId, EdgeLabel
+  | make-graph SourceNodeId --> TargetNodeId with Nodes on NodeId
+  | graph-match (d)-[c]->(i)-[e*1..{max_hops}]->(t)
+      where d.NodeLabel in (DeviceLabels) and c.EdgeLabel in ("has credentials of", "frequently logged in by", "can authenticate as", "contains")
+          and not(t.NodeLabel in (IdentityLabels)) and t.NodeId != d.NodeId
+      project DeviceNodeId = d.NodeId, Exposed = i.DisplayName, ExposedLabel = i.NodeLabel, Via = c.EdgeLabel, TId = t.NodeId,
+          TName = t.NodeName, TLabel = t.NodeLabel, TCrit = t.CritLevel
+  | join kind=inner (SeedNodes | project DeviceNodeId = NodeId, Device = NodeName, DeviceCrit = CritLevel, HighAlerts, ExploitableCves,
+      ExposureLevel, IsInternetFacing) on DeviceNodeId
+  | summarize ExposedIdentities = dcountif(Exposed, ExposedLabel in (IdentityLabels)), ExposedSample = make_set_if(substring(Exposed, 0, 80), ExposedLabel in (IdentityLabels), 8),
+      Reachable = dcount(TId), CriticalTargets = dcountif(TId, TCrit <= MaxCrit), KeyVaults = dcountif(TId, TLabel == "microsoft.keyvault/vaults"),
+      Compute = dcountif(TId, TLabel in (DeviceLabels)), CriticalSample = make_set_if(substring(TName, 0, 80), TCrit <= MaxCrit, 8),
+      Via = make_set(Via, 5) by Device, DeviceCrit, HighAlerts, ExploitableCves, ExposureLevel, IsInternetFacing
+  | extend PriorityScore = min_of(CriticalTargets * 10, 100) + min_of(KeyVaults * 10, 40) + min_of(ExposedIdentities * 10, 50) + min_of(Reachable, 30)
+      + min_of(coalesce(HighAlerts, 0) * 20, 60) + min_of(coalesce(ExploitableCves, 0), 30) + iff(IsInternetFacing == 1, 20, 0)
+      + (3 - min_of(coalesce(DeviceCrit, 3), 3)) * 10
+  | project Device = tostring(split(Device, ".")[0]), PriorityScore, DeviceCrit, HighAlerts, ExploitableCves, ExposureLevel, IsInternetFacing,
+      ExposedIdentities, ExposedSample, Via, Reachable, CriticalTargets, KeyVaults, Compute, CriticalSample
+  | top {top} by PriorityScore desc
+  | extend Priority = case(PriorityScore >= 200, "P1", PriorityScore >= 120, "P2", "P3")
+  | extend Category = "exposure_priority", Name = strcat("device:", Device), DeviceType = "device", Score = PriorityScore,
+      Detail = substring(strcat(Priority, " score ", PriorityScore, "; critical targets ", CriticalTargets, "; exposed identities ", ExposedIdentities, "; high alerts ", coalesce(HighAlerts, 0), "; exploitable CVEs ", coalesce(ExploitableCves, 0), "; internet-facing ", coalesce(IsInternetFacing, 0), "; e.g. ", strcat_array(CriticalSample, ", ")), 0, 300)

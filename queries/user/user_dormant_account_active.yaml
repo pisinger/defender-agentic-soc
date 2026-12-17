@@ -1,0 +1,49 @@
+id: user_dormant_account_active
+title: Dormant accounts that signed in again
+description: Accounts with a successful Entra sign-in in the window and no sign-in at all in the preceding baseline days,
+  with account age, enabled state and recent password change from IdentityInfo. Long-unused accounts that come back to life
+  are a takeover lead; new hires, returning staff and seasonal service use explain many.
+scenarios:
+- user
+- hunting
+entity_types:
+- user
+tables:
+- EntraIdSignInEvents
+- IdentityInfo
+default_hours: 24
+max_hours: 168
+params:
+  upns:
+    type: upn[]
+    required: false
+  baseline_days:
+    type: int
+    required: false
+    default: 21
+    min: 3
+    max: 23
+kql: |-
+  let recent = EntraIdSignInEvents
+      | where Timestamp between ({start} .. {end})
+      | where array_length({upns}) == 0 or AccountUpn in~ ({upns})
+      | where ErrorCode == 0 and isnotempty(AccountObjectId)
+      | summarize SignIns = count(), FirstSignIn = min(Timestamp), LastSignIn = max(Timestamp), Ips = make_set(IPAddress, 5),
+          Countries = make_set(Country, 5), Apps = make_set(Application, 5), LastPasswordChange = max(LastPasswordChangeTimestamp),
+          AccountUpn = take_any(AccountUpn) by AccountObjectId;
+  let seen = EntraIdSignInEvents
+      | where Timestamp between (({start} - {baseline_days} * 1d) .. {start})
+      | where AccountObjectId in ((recent | project AccountObjectId))
+      | distinct AccountObjectId;
+  recent
+  | where AccountObjectId !in (seen)
+  | join kind=leftouter (IdentityInfo
+      | where Timestamp between (({start} - {baseline_days} * 1d) .. {end})
+      | where isnotempty(AccountObjectId)
+      | summarize arg_max(Timestamp, CreatedDateTime, IsAccountEnabled, Department, JobTitle, CriticalityLevel) by AccountObjectId) on AccountObjectId
+  | project-away AccountObjectId1, Timestamp
+  | extend AccountAgeDays = datetime_diff("day", FirstSignIn, CreatedDateTime),
+      PasswordChangedInWindow = LastPasswordChange between (({start} - 1d) .. {end})
+  | extend NewAccount = isnotnull(AccountAgeDays) and AccountAgeDays <= {baseline_days}
+  | order by NewAccount asc, CriticalityLevel desc, LastSignIn desc
+  | take 200

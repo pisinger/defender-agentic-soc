@@ -1,0 +1,25 @@
+id: user_signins_summary
+title: Sign-ins per user, IP and user agent
+description: 'Aggregated Entra sign-ins of the accounts: counts, failures, risky sign-ins, countries, apps, first/last per
+  IP and user agent (top 50). Never raw rows.'
+scenarios:
+- user
+- incident
+entity_types:
+- user
+tables:
+- EntraIdSignInEvents
+default_hours: 168
+max_hours: 720
+params:
+  upns:
+    type: upn[]
+    required: true
+kql: |-
+  EntraIdSignInEvents
+  | where Timestamp between ({start} .. {end})
+  | where AccountUpn in~ ({upns})
+  | summarize SignIns = count(), Failures = countif(ErrorCode != 0), Risky = countif(RiskLevelDuringSignIn in (50, 100)),
+      Countries = make_set(Country, 10), Apps = make_set(Application, 10), AccountObjectId = take_any(AccountObjectId),
+      FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by AccountUpn, IPAddress, UserAgent
+  | top 50 by SignIns

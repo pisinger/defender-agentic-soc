@@ -1,0 +1,42 @@
+id: user_onprem_recon
+title: Active Directory reconnaissance by account and source device
+description: LDAP, SAMR, DNS zone transfer and other directory queries seen by Defender for Identity, per source account and
+  device, flagging SPN enumeration (Kerberoasting preparation), privileged group lookups and broad enumeration. Plain DNS
+  lookups are excluded. Management tools and scanners also enumerate; compare against known admin hosts.
+scenarios:
+- user
+- hunting
+entity_types:
+- user
+- device
+tables:
+- IdentityQueryEvents
+default_hours: 168
+max_hours: 720
+params:
+  upns:
+    type: upn[]
+    required: false
+  min_targets:
+    type: int
+    required: false
+    default: 5
+    min: 1
+    max: 10000
+kql: |-
+  IdentityQueryEvents
+  | where Timestamp between ({start} .. {end})
+  | where array_length({upns}) == 0 or AccountUpn in~ ({upns})
+  | where ActionType != "DNS query" or QueryType in~ ("Axfr", "Ixfr", "AllRecords")
+  | extend Spn = Query has "servicePrincipalName" or QueryType has "Spn",
+      PrivGroup = QueryTarget has_any ("Domain Admins", "Enterprise Admins", "Schema Admins", "Administrators", "Account Operators",
+          "Backup Operators", "DnsAdmins", "Group Policy Creator Owners") or Query has "adminCount=1",
+      Broad = QueryType in~ ("AllUsers", "AllComputers", "AllGroups", "AllDomainControllers", "AllTrustedDomains", "AllObjects")
+  | summarize Queries = count(), Targets = dcount(QueryTarget), QueryTypes = make_set(QueryType, 15), ActionTypes = make_set(ActionType, 6),
+      SpnQueries = countif(Spn), PrivGroupQueries = countif(PrivGroup), BroadQueries = countif(Broad),
+      SampleTargets = make_set(substring(QueryTarget, 0, 100), 10), DCs = make_set(DestinationDeviceName, 5),
+      First = min(Timestamp), Last = max(Timestamp) by Account = coalesce(AccountUpn, AccountName), DeviceName, IPAddress
+  | where Targets >= {min_targets} or SpnQueries > 0 or PrivGroupQueries > 0 or BroadQueries > 0
+  | extend Score = toint(SpnQueries > 0) * 2 + toint(PrivGroupQueries > 0) + toint(BroadQueries > 0)
+  | order by Score desc, Targets desc
+  | take 200

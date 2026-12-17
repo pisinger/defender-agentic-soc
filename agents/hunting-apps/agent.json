@@ -1,0 +1,74 @@
+{
+  "name": "ps-hunter-apps",
+  "model": "gpt-6.1-sol",
+  "description": "Proactive hunting and on-demand investigation of OAuth applications and service principals: highly privileged or anomalous apps, consent and credential changes, and app sign-in and Graph activity across Defender telemetry.",
+  "instructions": "instructions.md",
+  "mcp": {
+    "server_label": "defender",
+    "require_approval": "never",
+    "allowed_tools": [
+      "run_hunting_query",
+      "run_named_query",
+      "list_queries",
+      "match_threat_indicators",
+      "lookup_threat_intel",
+      "get_available_data_sources",
+      "get_tenant_footprint",
+      "get_exploitable_cve_devices",
+      "get_data_source_schema",
+      "get_ingestion_anomalies",
+      "get_alert_hotspots",
+      "get_entity_alert_profile",
+      "get_long_term_memory",
+      "save_long_term_memory",
+      "get_hunt_history",
+      "save_hunt_summary",
+      "queue_hunt_followup",
+      "get_entity_history",
+      "save_entity_finding",
+      "create_hunt_alert",
+      "save_agent_run_artifact"
+    ]
+  },
+  "scenario_policy": {
+    "evidence_tools": [
+      "run_hunting_query",
+      "run_named_query"
+    ],
+    "change_triggers": [
+      "agent_revision"
+    ],
+    "create_alerts": true,
+    "hunt_memory": true,
+    "hunt_followups": true
+  },
+  "harness_tools": [
+    "filesystem_read",
+    "filesystem_write",
+    "shell",
+    "web",
+    "subagents"
+  ],
+  "scenario": "ps-hunter-apps",
+  "a2a_card": {
+    "description": "Proactive hunting and focused investigation of OAuth applications and service principals (privilege, consent, credentials, publisher, sign-in and Graph activity), using bounded Defender telemetry and evidence-based alert gates. Read-only apart from a server-gated hunt alert. Accept a narrow hypothesis or app IDs, a UTC window and relevant leads from the hunting orchestrator; return a complete report ending in the `tenant_threat_hunt` JSON contract. Let Defender XDR handle incident correlation for created alerts.",
+    "skills": [
+      {
+        "id": "oauth-app-threat-hunt",
+        "name": "OAuth app and service principal hunting",
+        "description": "Hunts and investigates highly privileged, unverified, newly consented or newly credentialed OAuth apps and service principals and their sign-in and Graph activity. Read-only apart from a server-gated hunt alert.",
+        "tags": [
+          "oauth",
+          "application",
+          "service-principal",
+          "consent",
+          "threat-hunting"
+        ],
+        "examples": [
+          "Run a focused hunt for the supplied hypothesis over the specified UTC window. Preserve source, query provenance, gaps, and any guarded alert outcome.",
+          "Investigate the supplied application ID: privilege, consent, credentials, sign-ins and Graph activity over the specified UTC window."
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,70 @@
+id: app_sensitive_graph_calls
+title: Apps making sensitive Microsoft Graph calls
+description: Microsoft Graph requests (GraphAPIAuditEvents) grouped per calling app into sensitive categories (app credential
+  changes, permission and role grants, authentication method changes, directory writes, policy writes, mail read or send
+  across mailboxes, file and site access), with distinct mailboxes touched, failures, source IPs and whether the category is new
+  for the app against the baseline. A new sensitive category on a high-privilege app is the lead to review.
+scenarios:
+- app
+- hunting
+entity_types:
+- app
+tables:
+- GraphAPIAuditEvents
+- OAuthAppInfo
+default_hours: 24
+max_hours: 720
+params:
+  app_ids:
+    type: guid[]
+    required: false
+  baseline_days:
+    type: int
+    required: false
+    default: 7
+    min: 1
+    max: 14
+  top:
+    type: int
+    required: false
+    default: 100
+    min: 1
+    max: 300
+kql: |-
+  let Calls = GraphAPIAuditEvents
+      | where Timestamp between (({start} - {baseline_days} * 1d) .. {end})
+      | where array_length({app_ids}) == 0 or ApplicationId in~ ({app_ids}) or ServicePrincipalId in~ ({app_ids})
+      | extend Path = tolower(tostring(split(RequestUri, "?")[0])), Method = toupper(RequestMethod), Write = RequestMethod in~ ("POST", "PATCH", "PUT", "DELETE")
+      | extend Category = case(
+          Path has_any ("/addpassword", "/addkey", "/addtokensigningcertificate", "/federatedidentitycredentials"), "app credential change",
+          Write and Path has_any ("/approleassignments", "/approleassignedto", "/oauth2permissiongrants", "/rolemanagement/", "/directoryroles"), "permission or role grant",
+          Path has "/authentication/" and Write, "auth method change",
+          Path has_any ("/identity/conditionalaccess", "/policies/") and Write, "policy write",
+          Path has "/sendmail" or (Path has "/messages" and Method == "POST"), "mail send",
+          Path has_any ("/messages", "/mailfolders", "/mailboxsettings"), "mail read",
+          Path has_any ("/drive", "/drives/", "/sites/") and Path !endswith "/sites", "file or site access",
+          Write and Path has_any ("/users", "/groups", "/applications", "/serviceprincipals", "/devices"), "directory write",
+          "")
+      | where isnotempty(Category)
+      | extend Mailbox = iff(Category startswith "mail", extract(@"/users/([^/]+)/", 1, Path), "")
+      | project Timestamp, AppId = tolower(ApplicationId), ServicePrincipalId, Category, Method, Path, Mailbox, IpAddress, ResponseStatusCode;
+  let Known = Calls | where Timestamp < {start} | distinct AppId, Category;
+  let Apps = OAuthAppInfo
+      | where Timestamp between (({end} - 3d) .. {end})
+      | summarize arg_max(Timestamp, AppName, PrivilegeLevel, VerifiedPublisher, AppOrigin) by AppId = tolower(OAuthAppId)
+      | project AppId, AppName, PrivilegeLevel, Publisher = tostring(VerifiedPublisher.displayName), AppOrigin;
+  Calls
+  | where Timestamp >= {start}
+  | join kind=leftouter (Known | extend KnownCategory = true) on AppId, Category
+  | summarize Calls = count(), Failures = countif(toint(ResponseStatusCode) >= 400), Mailboxes = dcountif(Mailbox, isnotempty(Mailbox)), IPs = dcount(IpAddress),
+      SamplePaths = make_set(substring(replace_regex(Path, @"[0-9a-f]{{8}}-[0-9a-f-]{{27}}|[^/]+@[^/]+", "{{id}}"), 0, 120), 3), New = max(toint(isnull(KnownCategory))),
+      First = min(Timestamp), Last = max(Timestamp) by AppId, Category
+  | summarize Categories = make_bag(bag_pack(Category, Calls)), NewCategories = make_set_if(Category, New == 1), TotalCalls = sum(Calls), Failures = sum(Failures),
+      Mailboxes = max(Mailboxes), IPs = max(IPs), SamplePaths = make_set(SamplePaths, 8), First = min(First), Last = max(Last) by AppId
+  | join kind=leftouter Apps on AppId
+  | extend HighRiskCats = set_intersect(bag_keys(Categories), dynamic(["app credential change", "permission or role grant", "auth method change", "policy write", "mail send"]))
+  | extend PriorityScore = min_of(array_length(NewCategories) * 20, 60) + min_of(array_length(HighRiskCats) * 20, 60) + min_of(Mailboxes * 2, 40)
+      + iff(PrivilegeLevel == "High", 20, 0) + iff(AppOrigin == "External", 15, 0) + iff(isempty(Publisher), 5, 0) + iff(Failures > 50, 10, 0)
+  | project AppName = substring(coalesce(AppName, AppId), 0, 120), AppId, PriorityScore, NewCategories, HighRiskCats, Categories, TotalCalls, Failures,
+      Mailboxes, IPs, SamplePaths, PrivilegeLevel, AppOrigin, Publisher = iff(isempty(Publisher), "(unverified or unknown)", Publisher), First, Last
+  | top {top} by PriorityScore desc

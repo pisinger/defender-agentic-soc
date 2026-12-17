@@ -1,0 +1,56 @@
+id: cloud_azure_nsg_internet_inbound_rules
+title: NSG rules that allow inbound traffic from the internet
+description: 'Network security group and security rule writes (CloudAuditEvents request bodies) that create or keep an Allow
+  Inbound rule from *, Any, Internet, 0.0.0.0/0 or ::/0. Flags management and database ports (22, 3389, 5985/5986, 445, 1433,
+  3306, 5432, 6379, 27017, 9200), any-port rules and port ranges (ranges are not expanded; check them). One row per NSG and
+  rule with caller, write count and first/last time. Full NSG writes re-send all rules, so a rule can show up again on every
+  deployment; FirstSeen tells when it appeared in the window. Large request bodies can be truncated in the log and are then
+  skipped. Optional subscription_ids scope.'
+scenarios:
+- cloud
+- hunting
+entity_types:
+- cloud
+- ip
+tables:
+- CloudAuditEvents
+default_hours: 168
+max_hours: 720
+params:
+  subscription_ids:
+    type: guid[]
+    required: false
+kql: |-
+  let MgmtPorts = dynamic(["22", "3389", "5985", "5986", "445", "1433", "3306", "5432", "6379", "27017", "9200"]);
+  CloudAuditEvents
+  | where Timestamp between ({start} .. {end})
+  | where OperationName has "networkSecurityGroups"
+  | where OperationName in~ ("Microsoft.Network/networkSecurityGroups/write", "Microsoft.Network/networkSecurityGroups/securityRules/write")
+  | where tostring(RawEventData.eventName) == "BeginRequest"
+  | extend SubscriptionId = tolower(tostring(RawEventData.subscriptionId))
+  | where array_length({subscription_ids}) == 0 or SubscriptionId in~ ({subscription_ids})
+  | extend P = parse_json(tostring(RawEventData.properties)), Claims = parse_json(tostring(RawEventData.claims))
+  | extend Body = parse_json(tostring(P.requestbody))
+  | where isnotempty(Body)
+  | extend Rules = iff(OperationName endswith "securityRules/write", pack_array(Body), Body.properties.securityRules)
+  | mv-expand Rule = Rules
+  | extend RP = Rule.properties
+  | where tostring(RP.access) =~ "Allow" and tostring(RP.direction) =~ "Inbound"
+  | extend Sources = strcat(tostring(RP.sourceAddressPrefix), ",", strcat_array(RP.sourceAddressPrefixes, ",")),
+      Ports = strcat(tostring(RP.destinationPortRange), ",", strcat_array(RP.destinationPortRanges, ","))
+  | extend SourceList = split(Sources, ","), PortList = split(Ports, ",")
+  | where set_has_element(SourceList, "*") or set_has_element(SourceList, "Internet") or set_has_element(SourceList, "Any")
+      or set_has_element(SourceList, "0.0.0.0/0") or set_has_element(SourceList, "::/0")
+  | extend AnyPort = set_has_element(PortList, "*") or set_has_element(PortList, "0-65535") or set_has_element(PortList, "1-65535"),
+      MgmtPortsOpen = set_intersect(PortList, MgmtPorts), HasRange = Ports matches regex @"\d+-\d+"
+  | extend CallerUpn = tostring(Claims["http://schemas.xmlsoap.org/ws/2005/05/identity/claims/upn"]), CallerMi = extract(@"([^/]+)$", 1, tostring(Claims.xms_mirid)),
+      CallerAppId = tostring(Claims.appid)
+  | extend Caller = coalesce(CallerUpn, CallerMi, CallerAppId, Account), CallerKind = case(isnotempty(CallerUpn), "user", isnotempty(CallerMi), "managed identity", "app"),
+      Nsg = extract(@"(?i)/networksecuritygroups/([^/]+)", 1, AzureResourceId), ResourceGroup = extract(@"(?i)/resourcegroups/([^/]+)", 1, AzureResourceId)
+  | summarize Writes = count(), FirstSeen = min(Timestamp), LastSeen = max(Timestamp), Callers = make_set(Caller, 5), CallerKinds = make_set(CallerKind),
+      CallerIPs = make_set_if(IPAddress, isnotempty(IPAddress), 5), Priority = take_any(toint(RP.priority)), Protocol = take_any(tostring(RP.protocol)),
+      Sources = take_any(trim(",", Sources)), Ports = take_any(trim(",", Ports)), AnyPort = max(toint(AnyPort)), MgmtPortsOpen = take_any(MgmtPortsOpen), HasRange = max(toint(HasRange))
+      by SubscriptionId, ResourceGroup, Nsg, RuleName = tostring(Rule.name)
+  | extend Risk = iff(AnyPort == 1, 3, 0) + iff(array_length(MgmtPortsOpen) > 0, 3, 0) + iff(HasRange == 1, 1, 0)
+  | sort by Risk desc, LastSeen desc
+  | take 300

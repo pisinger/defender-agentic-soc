@@ -1,0 +1,30 @@
+id: defender_admin_new_actor_infrastructure
+title: New admin actor or IP against recent baseline
+description: Compares the last 24 hours of Defender configuration, policy, detection, access, and audit-control activity with
+  the preceding baseline, excluding incident lifecycle operations. New infrastructure is a review lead, not a verdict.
+scenarios:
+- admin-audit
+entity_types: []
+tables:
+- CloudAppEvents
+default_hours: 720
+max_hours: 720
+params: {}
+kql: |-
+  let recentStart = {end} - 1d;
+  let events = materialize(CloudAppEvents
+      | where Timestamp between ({start} .. {end})
+      | extend R = parse_json(RawEventData), Workload = tostring(parse_json(RawEventData).Workload)
+      | where Workload in ("Microsoft365Defender", "MicrosoftDefenderForEndpoint", "MicrosoftDefenderExperts", "URBAC", "MicrosoftDefenderForIdentity", "MicrosoftSecurityForAI", "AzureActiveDirectory") or Application == "Microsoft Exchange Online"
+      | where ActionType !contains "Incident" and tostring(R.Operation) !contains "Incident"
+      | where ActionType matches regex @"(?i)(CustomDetection|SuppressionRule|Indicator|SetAdvancedFeatures|ChangeDataRetention|DownloadOffboardingPkg|Offboard|Role|Assignment|IsolateDevice|ReleaseFromIsolation|RunLiveResponse|LiveResponse|CollectInvestigationPackage|RunAntiVirusScan|RestrictAppExecution|RemoveAppRestrictions|StopAndQuarantineFile|DownloadFile|LogsCollection|RemediationAction|Sensor|SecurityForAI|PromptEvidence|member to role|member from role|eligible member|Set-AdminAuditLogConfig|AntiPhish|SafeLinks|SafeAttachment|MalwareFilter|TenantAllowBlockList|TransportRule)"
+      | extend Actor = coalesce(AccountDisplayName, tostring(R.AppAccessContext.ClientAppName), AccountId, tostring(R.UserId), "(unknown)")
+      | project Timestamp, Actor, Workload, Operation = ActionType, IPAddress, CountryCode);
+  let baseline = events | where Timestamp < recentStart | summarize KnownIPs = make_set(IPAddress, 500), KnownCountries = make_set(CountryCode, 100) by Actor;
+  events
+  | where Timestamp >= recentStart
+  | join kind=leftouter baseline on Actor
+  | extend NewIP = isnotempty(IPAddress) and not(set_has_element(KnownIPs, IPAddress)), NewCountry = isnotempty(CountryCode) and not(set_has_element(KnownCountries, CountryCode))
+  | where NewIP or NewCountry
+  | summarize Events = count(), Operations = make_set(Operation, 10), Workloads = make_set(Workload, 6), First = min(Timestamp), Last = max(Timestamp) by Actor, IPAddress, CountryCode, NewIP, NewCountry
+  | order by Last desc

@@ -1,0 +1,60 @@
+id: user_mfa_fatigue
+title: Repeated MFA failures followed by a successful sign-in
+description: Accounts with a burst of failed or denied MFA challenges (error 500121) within one hour, and whether a successful
+  sign-in followed within the given minutes. Denial bursts that end in success suggest MFA fatigue (push bombing); bursts
+  without success are still worth checking for a leaked password.
+scenarios:
+- user
+- hunting
+entity_types:
+- user
+- ip
+tables:
+- EntraIdSignInEvents
+default_hours: 168
+max_hours: 720
+params:
+  upns:
+    type: upn[]
+    required: false
+  min_denials:
+    type: int
+    required: false
+    default: 3
+    min: 2
+    max: 100
+  success_minutes:
+    type: int
+    required: false
+    default: 60
+    min: 5
+    max: 1440
+kql: |-
+  let ev = materialize(EntraIdSignInEvents
+      | where Timestamp between ({start} .. {end})
+      | where array_length({upns}) == 0 or AccountUpn in~ ({upns})
+      | where ErrorCode in (0, 500121)
+      | project Timestamp, AccountUpn, ErrorCode, IPAddress, Country, Application);
+  let bursts = materialize(ev
+      | where ErrorCode == 500121
+      | summarize Denials = count(), DenialIps = make_set(IPAddress, 10), DenialCountries = make_set(Country, 5), Apps = make_set(Application, 5),
+          FirstDenial = min(Timestamp), LastDenial = max(Timestamp) by AccountUpn, Window = bin(Timestamp, 1h)
+      | where Denials >= {min_denials});
+  let succ = ev
+      | where ErrorCode == 0
+      | where AccountUpn in~ ((bursts | distinct AccountUpn))
+      | project AccountUpn, SuccessTime = Timestamp, SuccessIp = IPAddress, SuccessCountry = Country;
+  let hits = bursts
+      | project AccountUpn, Window, FirstDenial, LastDenial, DenialIps
+      | join kind=inner succ on AccountUpn
+      | where SuccessTime between (FirstDenial .. (LastDenial + {success_minutes} * 1m))
+      | summarize SuccessesAfter = count(), FirstSuccessAfter = min(SuccessTime), SuccessIps = make_set(SuccessIp, 10),
+          SuccessCountries = make_set(SuccessCountry, 5), DenialIps = take_any(DenialIps) by AccountUpn, Window
+      | extend SuccessFromOtherIp = array_length(set_difference(SuccessIps, DenialIps)) > 0
+      | project-away DenialIps;
+  bursts
+  | join kind=leftouter hits on AccountUpn, Window
+  | project-away AccountUpn1, Window1
+  | extend SuccessesAfter = coalesce(SuccessesAfter, 0)
+  | order by SuccessesAfter desc, Denials desc
+  | take 100

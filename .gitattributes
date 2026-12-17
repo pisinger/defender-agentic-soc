@@ -1,0 +1,14 @@
+# Line endings: LF in the repo and in every working tree (Windows, WSL, GitHub runners), regardless of core.autocrlf.
+# Prevents phantom changes on Windows clones and CRLF breaking bash scripts in containers and pipelines.
+* text=auto eol=lf
+
+# Binary files: never convert
+*.png  binary
+*.jpg  binary
+*.jpeg binary
+*.gif  binary
+*.ico  binary
+*.pdf  binary
+*.zip  binary
+*.pfx  binary
+*.p12  binary

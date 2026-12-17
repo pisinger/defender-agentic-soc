@@ -1,0 +1,54 @@
+id: detection_new_or_surging
+title: New or surging detections against the baseline
+description: 'Alert titles (normalized) per detection source that are new in the window (no alert in the baseline before
+  it) or fire at least surge_factor times the baseline daily rate, with recent and baseline counts and distinct days. A new
+  or surging detection follows a new or edited rule, a newly onboarded source or a real campaign; check admin rule changes
+  and the alerts before tuning. Window plus baseline must stay within 30 days. Defender for Cloud sample alerts are excluded.'
+scenarios:
+- detection
+- hunting
+entity_types: []
+tables:
+- AlertInfo
+default_hours: 168
+max_hours: 168
+params:
+  baseline_days:
+    type: int
+    required: false
+    default: 21
+    min: 7
+    max: 23
+  surge_factor:
+    type: int
+    required: false
+    default: 3
+    min: 2
+    max: 100
+  min_alerts:
+    type: int
+    required: false
+    default: 3
+    min: 1
+    max: 100000
+kql: |-
+  let windowDays = max_of(1.0, ({end} - {start}) / 1d);
+  AlertInfo
+  | where Timestamp between (({start} - {baseline_days} * 1d) .. {end})
+  | where Title !startswith "[SAMPLE ALERT]"
+  | where DetectionSource != "Manual"
+  | summarize arg_min(Timestamp, Title, ServiceSource, DetectionSource, Severity) by AlertId
+  | extend Rule = replace_regex(replace_regex(Title, @"[^\s@]+@[^\s@]+", "<account>"), @"[0-9]+", "#")
+  | summarize RecentAlerts = dcountif(AlertId, Timestamp >= {start}), RecentDays = dcountif(startofday(Timestamp), Timestamp >= {start}),
+      BaselineAlerts = dcountif(AlertId, Timestamp < {start}), BaselineDays = dcountif(startofday(Timestamp), Timestamp < {start}),
+      FirstSeen = min(Timestamp), LastSeen = max(Timestamp), ServiceSource = take_any(ServiceSource), Severities = make_set(Severity),
+      Titles = make_set(substring(Title, 0, 120), 3) by Rule, DetectionSource
+  | where RecentAlerts >= {min_alerts}
+  | extend RecentPerDay = round(RecentAlerts / windowDays, 2), BaselinePerDay = round(todouble(BaselineAlerts) / {baseline_days}, 2)
+  | extend Ratio = iff(BaselinePerDay > 0, round(RecentPerDay / BaselinePerDay, 1), real(null))
+  | extend Status = case(BaselineAlerts == 0, "new", Ratio >= {surge_factor}, "surging", "")
+  | where isnotempty(Status)
+  | project Rule = substring(Rule, 0, 150), ServiceSource, DetectionSource, Status, RecentAlerts, RecentDays, RecentPerDay, BaselineAlerts,
+      BaselineDays, BaselinePerDay, Ratio, FirstSeen, LastSeen, Severities, Titles
+  | order by Status asc, RecentAlerts desc
+  | take 200

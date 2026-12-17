@@ -1,0 +1,100 @@
+id: container_data_coverage
+title: Kubernetes clusters and table coverage
+description: 'Per monitored cluster (AKS, Arc, EKS, GKE) and Defender for Containers table (CloudProcessEvents, CloudDnsEvents,
+  CloudAuditEvents K8s rows, CloudPolicyEnforcementEvents): events, pods, namespaces, images, first/last event. Discovers
+  clusters and shows which tables have data per cluster; an absent table is a coverage gap. (QPRESCAN, SKILL Step 2a discovery,
+  Step 3b pre-scan)'
+scenarios:
+- container
+entity_types:
+- cloud
+tables:
+- CloudProcessEvents
+- CloudDnsEvents
+- CloudAuditEvents
+- CloudPolicyEnforcementEvents
+default_hours: 720
+max_hours: 720
+params:
+  clusters:
+    type: text[]
+    required: false
+kql: |-
+  let procs = CloudProcessEvents
+  | where Timestamp between ({start} .. {end})
+  | extend ClusterName = case(
+      isnotempty(AzureResourceId), extract(@"(?i)/(?:managedClusters|connectedClusters)/([^/]+)", 1, AzureResourceId),
+      isnotempty(AwsResourceName), extract(@"[^/]+$", 0, AwsResourceName),
+      isnotempty(GcpFullResourceName), extract(@"[^/]+$", 0, GcpFullResourceName),
+      "unknown"),
+      Platform = case(
+      AzureResourceId has "/managedClusters/", "AKS",
+      AzureResourceId has "/connectedClusters/", "Arc",
+      isnotempty(AwsResourceName), "EKS",
+      isnotempty(GcpFullResourceName), "GKE",
+      "Unknown")
+  | where array_length({clusters}) == 0 or ClusterName in~ ({clusters})
+  | summarize Events = count(), Pods = dcount(KubernetesPodName), Namespaces = dcount(KubernetesNamespace),
+      Images = dcount(ContainerImageName), FirstEvent = min(Timestamp), LastEvent = max(Timestamp) by ClusterName, Platform
+  | extend TableName = "CloudProcessEvents";
+  let dns = CloudDnsEvents
+  | where Timestamp between ({start} .. {end})
+  | where EventSubType == "R"
+  | extend ClusterName = case(
+      isnotempty(AzureResourceId), extract(@"(?i)/(?:managedClusters|connectedClusters)/([^/]+)", 1, AzureResourceId),
+      isnotempty(AwsResourceName), extract(@"[^/]+$", 0, AwsResourceName),
+      isnotempty(GcpFullResourceName), extract(@"[^/]+$", 0, GcpFullResourceName),
+      "unknown"),
+      Platform = case(
+      AzureResourceId has "/managedClusters/", "AKS",
+      AzureResourceId has "/connectedClusters/", "Arc",
+      isnotempty(AwsResourceName), "EKS",
+      isnotempty(GcpFullResourceName), "GKE",
+      "Unknown")
+  | where array_length({clusters}) == 0 or ClusterName in~ ({clusters})
+  | summarize Events = count(), Pods = dcount(KubernetesPodName), Namespaces = dcount(KubernetesNamespace),
+      FirstEvent = min(Timestamp), LastEvent = max(Timestamp) by ClusterName, Platform
+  | extend TableName = "CloudDnsEvents";
+  let audit = CloudAuditEvents
+  | where Timestamp between ({start} .. {end})
+  | where DataSource in ("Azure Kubernetes Service", "Elastic Kubernetes Service", "Google Kubernetes Engine")
+  | extend AuditResourceId = coalesce(
+      tostring(RawEventData.AzureResourceId),
+      tostring(RawEventData.resourceId),
+      tostring(RawEventData.ResourceId),
+      tostring(RawEventData.ObjectRef.resourceId),
+      tostring(parse_json(tostring(AdditionalFields)).resourceId),
+      tostring(parse_json(tostring(AdditionalFields)).ResourceId))
+  | extend ClusterName = case(
+      AuditResourceId has "/managedClusters/", extract(@"(?i)/managedClusters/([^/]+)", 1, AuditResourceId),
+      AuditResourceId has "/connectedClusters/", extract(@"(?i)/connectedClusters/([^/]+)", 1, AuditResourceId),
+      isnotempty(AuditResourceId), extract(@"[^/]+$", 0, AuditResourceId),
+      "unknown"),
+      Platform = case(
+      DataSource == "Azure Kubernetes Service", "AKS",
+      DataSource == "Elastic Kubernetes Service", "EKS",
+      DataSource == "Google Kubernetes Engine", "GKE",
+      "Unknown")
+  | where array_length({clusters}) == 0 or ClusterName in~ ({clusters})
+  | summarize Events = count(), FirstEvent = min(Timestamp), LastEvent = max(Timestamp) by ClusterName, Platform
+  | extend TableName = "CloudAuditEvents";
+  let policy = CloudPolicyEnforcementEvents
+  | where Timestamp between ({start} .. {end})
+  | extend ClusterName = case(
+      isnotempty(AzureResourceId), extract(@"(?i)/(?:managedClusters|connectedClusters)/([^/]+)", 1, AzureResourceId),
+      isnotempty(AwsResourceName), extract(@"[^/]+$", 0, AwsResourceName),
+      isnotempty(GcpFullResourceName), extract(@"[^/]+$", 0, GcpFullResourceName),
+      "unknown"),
+      Platform = case(
+      AzureResourceId has "/managedClusters/", "AKS",
+      AzureResourceId has "/connectedClusters/", "Arc",
+      isnotempty(AwsResourceName), "EKS",
+      isnotempty(GcpFullResourceName), "GKE",
+      "Unknown")
+  | where array_length({clusters}) == 0 or ClusterName in~ ({clusters})
+  | summarize Events = count(), Namespaces = dcount(KubernetesNamespace), FirstEvent = min(Timestamp), LastEvent = max(Timestamp)
+      by ClusterName, Platform
+  | extend TableName = "CloudPolicyEnforcementEvents";
+  union procs, dns, audit, policy
+  | project ClusterName, Platform, TableName, Events, Pods, Namespaces, Images, FirstEvent, LastEvent
+  | order by ClusterName asc, TableName asc

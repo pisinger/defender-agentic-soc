@@ -1,0 +1,40 @@
+id: network_outbound_admin_protocols_internet
+title: Outbound SMB, RDP, SSH, WinRM and other admin protocols to the internet
+description: 'Outbound connection attempts and successes from devices to public IPs on remote-administration and file-sharing
+  ports (FTP, SSH, Telnet, RPC, NetBIOS, SMB, RDP, VNC, WinRM), per device, service and process with success and failure counts.
+  Outbound SMB can leak NTLM hashes and RDP/SSH/WinRM to the internet is rare for most fleets; jump hosts and admin
+  workstations may explain some rows. Aggregated reports are expanded by their event count.'
+scenarios:
+- network
+- hunting
+- device
+entity_types:
+- device
+- ip
+tables:
+- DeviceNetworkEvents
+default_hours: 168
+max_hours: 720
+params:
+  devices:
+    type: device[]
+    required: false
+kql: |-
+  let services = dynamic({{"21": "FTP", "22": "SSH", "23": "Telnet", "135": "RPC", "139": "NetBIOS", "445": "SMB", "3389": "RDP", "5900": "VNC", "5985": "WinRM", "5986": "WinRM-TLS"}});
+  let nonpublic = dynamic(["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "169.254.0.0/16", "100.64.0.0/10", "224.0.0.0/3", "0.0.0.0/8"]);
+  DeviceNetworkEvents
+  | where Timestamp between ({start} .. {end})
+  | where RemotePort in (21, 22, 23, 135, 139, 445, 3389, 5900, 5985, 5986)
+  | where ActionType in ("ConnectionSuccess", "ConnectionFailed", "ConnectionAttempt", "ConnectionRequest", "ConnectionSuccessAggregatedReport", "ConnectionFailedAggregatedReport")
+  | where array_length({devices}) == 0 or DeviceName in~ ({devices})
+  | where RemoteIPType == "Public" or (isempty(RemoteIPType) and isnotnull(parse_ipv4(RemoteIP)) and not(ipv4_is_in_any_range(RemoteIP, nonpublic)))
+  | extend Events = iff(ActionType endswith "AggregatedReport", coalesce(toint(parse_json(AdditionalFields).uniqueEventsAggregated), 1), 1)
+  | extend Succeeded = ActionType in ("ConnectionSuccess", "ConnectionSuccessAggregatedReport")
+  | summarize Successes = sumif(Events, Succeeded), Failures = sumif(Events, not(Succeeded)), DistinctRemoteIPs = dcount(RemoteIP), SampleRemoteIPs = make_set(RemoteIP, 5),
+      Accounts = make_set(InitiatingProcessAccountName, 3), SampleCommands = make_set(substring(InitiatingProcessCommandLine, 0, 200), 2),
+      First = min(Timestamp), Last = max(Timestamp)
+      by DeviceName, RemotePort, Process = tolower(InitiatingProcessFileName)
+  | extend Service = tostring(services[tostring(RemotePort)])
+  | project DeviceName, Service, RemotePort, Process, Successes, Failures, DistinctRemoteIPs, SampleRemoteIPs, Accounts, SampleCommands, First, Last
+  | order by Successes desc, DistinctRemoteIPs desc
+  | take 200

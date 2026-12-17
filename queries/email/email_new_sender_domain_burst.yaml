@@ -1,0 +1,53 @@
+id: email_new_sender_domain_burst
+title: First-seen external sender domains mailing many recipients with links or attachments
+description: Inbound sender domains not seen in the preceding baseline_days that sent mail with URLs or attachments to at least
+  min_recipients distinct recipients in the window, with delivery, authentication and threat context. New domains reaching
+  many users at once are typical of phishing waves and freshly registered infrastructure; new vendors and newsletters also
+  match, so weigh authentication results and subjects.
+scenarios:
+- email
+- hunting
+entity_types:
+- domain
+tables:
+- EmailEvents
+default_hours: 24
+max_hours: 168
+params:
+  baseline_days:
+    type: int
+    required: false
+    default: 14
+    min: 1
+    max: 23
+  min_recipients:
+    type: int
+    required: false
+    default: 5
+    min: 2
+    max: 1000
+kql: |-
+  let baseline = EmailEvents
+      | where Timestamp between (({start} - {baseline_days} * 1d) .. {start})
+      | where EmailDirection == "Inbound"
+      | distinct SenderFromDomain;
+  EmailEvents
+  | where Timestamp between ({start} .. {end})
+  | where EmailDirection == "Inbound" and isnotempty(SenderFromDomain)
+  | where UrlCount > 0 or AttachmentCount > 0
+  | join kind=leftanti baseline on SenderFromDomain
+  | extend Auth = parse_json(AuthenticationDetails)
+  | summarize Recipients = dcount(RecipientEmailAddress), Messages = dcount(NetworkMessageId), Senders = make_set(SenderFromAddress, 5),
+      Delivered = dcountif(NetworkMessageId, DeliveryAction == "Delivered"), Junked = dcountif(NetworkMessageId, DeliveryAction == "Junked"),
+      Blocked = dcountif(NetworkMessageId, DeliveryAction == "Blocked"),
+      WithAttachments = dcountif(NetworkMessageId, AttachmentCount > 0), WithUrls = dcountif(NetworkMessageId, UrlCount > 0),
+      DmarcFail = dcountif(NetworkMessageId, tostring(Auth.DMARC) =~ "fail"), SpfResults = make_set(tostring(Auth.SPF), 3),
+      Threats = make_set_if(coalesce(ThreatTypes, OriginalThreatTypes), isnotempty(coalesce(ThreatTypes, OriginalThreatTypes)), 3),
+      SenderIps = make_set(coalesce(SenderIPv4, SenderIPv6), 5), Clusters = dcount(EmailClusterId),
+      SampleSubjects = make_set(substring(Subject, 0, 120), 5), First = min(Timestamp), Last = max(Timestamp)
+      by SenderFromDomain
+  | where Recipients >= {min_recipients}
+  | extend BurstMinutes = round((Last - First) / 1m, 0)
+  | extend Score = iff(Delivered > 0, 2, 0) + iff(DmarcFail > 0, 1, 0) + iff(array_length(Threats) > 0, 2, 0) + iff(BurstMinutes <= 60, 1, 0)
+  | order by Score desc, Recipients desc
+  | take 200

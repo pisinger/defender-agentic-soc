@@ -1,0 +1,32 @@
+id: inventory_asset_roles
+title: Critical asset roles from Exposure Management criticality rules
+description: 'Counts of assets per Exposure Management criticality rule (for example domain controllers, certificate
+  authorities, Exchange or SQL servers, privileged identities, critical cloud resources), with the lowest criticality
+  level (0 is most critical) and node types. Tells hunters which high-value roles exist in this tenant. Counts only,
+  no asset names; use exposure_* queries for the assets themselves.'
+scenarios:
+- inventory
+- exposure
+- hunting
+entity_types:
+- device
+- cloud
+- user
+tables:
+- ExposureGraphNodes
+default_hours: 720
+max_hours: 720
+state_table: true
+footprint: asset_role
+params: {}
+kql: |-
+  ExposureGraphNodes
+  | extend CritLevel = toint(coalesce(NodeProperties.rawData.criticalityLevel.criticalityLevel, NodeProperties.criticalityLevel.criticalityLevel)),
+      Rules = coalesce(NodeProperties.rawData.criticalityLevel.ruleNames, NodeProperties.criticalityLevel.ruleNames)
+  | where isnotnull(CritLevel) and array_length(Rules) > 0
+  | mv-expand Rule = Rules to typeof(string)
+  | where isnotempty(Rule)
+  | summarize Devices = dcount(NodeId), MinCrit = min(CritLevel), Labels = make_set(NodeLabel, 5) by Rule
+  | project Category = "asset_role", Name = Rule, Version = "", DeviceType = tostring(Labels[0]), Devices,
+      Detail = strcat("criticality ", MinCrit, " (0 most critical); node types ", strcat_array(Labels, ", "))
+  | top 200 by Devices desc

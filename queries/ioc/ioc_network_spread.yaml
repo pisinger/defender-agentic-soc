@@ -1,0 +1,31 @@
+id: ioc_network_spread
+title: Spread of IPs and domains across devices
+description: Which devices and processes connected to the given public IPs or domains/URL hosts, per indicator.
+scenarios:
+- incident
+- ioc
+- device
+entity_types:
+- ip
+- domain
+tables:
+- DeviceNetworkEvents
+default_hours: 720
+max_hours: 720
+params:
+  ips:
+    type: ip[]
+    required: false
+  domains:
+    type: domain[]
+    required: false
+require_any:
+- ips
+- domains
+kql: |-
+  DeviceNetworkEvents
+  | where Timestamp between ({start} .. {end})
+  | where RemoteIP in ({ips}) or RemoteUrl has_any ({domains})
+  | extend Indicator = iff(RemoteIP in ({ips}), RemoteIP, RemoteUrl)
+  | summarize Devices = dcount(DeviceId), SampleDevices = make_set(DeviceName, 10), Processes = make_set(InitiatingProcessFileName, 5),
+      First = min(Timestamp), Last = max(Timestamp) by Indicator

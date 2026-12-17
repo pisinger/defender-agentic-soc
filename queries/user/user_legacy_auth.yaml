@@ -1,0 +1,32 @@
+id: user_legacy_auth
+title: Legacy authentication protocol sign-ins
+description: Entra sign-ins over legacy protocols that cannot enforce MFA (IMAP, POP, SMTP AUTH, ActiveSync, EWS, Outlook
+  Anywhere and other clients), with success and failure counts per account and client. Failed legacy attempts often come
+  from password spray; successful ones show accounts still exposed to it.
+scenarios:
+- user
+- hunting
+entity_types:
+- user
+- ip
+tables:
+- EntraIdSignInEvents
+default_hours: 168
+max_hours: 720
+params:
+  upns:
+    type: upn[]
+    required: false
+kql: |-
+  EntraIdSignInEvents
+  | where Timestamp between ({start} .. {end})
+  | where array_length({upns}) == 0 or AccountUpn in~ ({upns})
+  | where ClientAppUsed in ("Exchange ActiveSync", "IMAP4", "POP3", "Authenticated SMTP", "Other clients", "Exchange Web Services",
+      "Exchange Online PowerShell", "AutoDiscover", "MAPI Over HTTP", "Offline Address Book", "Outlook Anywhere (RPC over HTTP)",
+      "Reporting Web Services", "Universal Outlook", "Exchange Online Remote PowerShell")
+  | summarize SignIns = count(), Successes = countif(ErrorCode == 0), Failures = countif(ErrorCode != 0), Ips = dcount(IPAddress),
+      SampleIps = make_set(IPAddress, 10), Countries = make_set(Country, 10), ErrorCodes = make_set(ErrorCode, 10),
+      UserAgents = make_set(substring(UserAgent, 0, 120), 5), FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+      by AccountUpn, ClientAppUsed
+  | order by Successes desc, SignIns desc
+  | take 200

@@ -1,0 +1,71 @@
+{
+  "name": "ps-cloud-posture",
+  "model": null,
+  "description": "Supplementary Defender specialist: assesses the internet exposure, Defender for Cloud misconfigurations, vulnerabilities and identity access of the Azure resource groups behind the Azure resources in an incident. Owns no alerts and never judges compromise.",
+  "instructions": "instructions.md",
+  "mcp": {
+    "server_label": "defender",
+    "require_approval": "never",
+    "allowed_tools": [
+      "get_incident",
+      "run_hunting_query",
+      "get_investigation_memory",
+      "get_long_term_memory",
+      "save_long_term_memory",
+      "list_queries",
+      "run_named_query",
+      "get_tenant_footprint",
+      "get_available_data_sources",
+      "get_entity_alert_profile",
+      "get_data_source_schema",
+      "get_hunt_history",
+      "save_hunt_summary",
+      "save_agent_run_artifact"
+    ]
+  },
+  "a2a_card": {
+    "description": "Assesses the cloud exposure of the Azure resources in a Defender XDR incident: resolves each resource to its resource group (at most 2) and reports internet-facing resources, unhealthy Defender for Cloud recommendations (public storage, missing network restrictions, open management ports, missing private endpoints, disabled protections), vulnerable resources and identities with broad Azure RBAC rights, ranked by risk. Read-only, owns no alerts and gives no compromise verdict. Input: a Defender incident ID plus the Azure resource IDs or names; returns a report ending with an incident-update JSON proposal whose cloud_exposure field carries the result.",
+    "skills": [
+      {
+        "id": "cloud-exposure",
+        "name": "Azure resource group exposure assessment",
+        "description": "Assesses the resource groups of the Azure resources in a Defender incident for internet exposure, misconfigurations, vulnerabilities and over-privileged identities, and returns a cloud_exposure risk (high, medium, low, none, not_assessed) with ranked findings in an incident-update JSON proposal (schema 1.2).",
+        "tags": [
+          "azure",
+          "cloud-posture",
+          "exposure",
+          "defender-for-cloud"
+        ],
+        "examples": [
+          "Assess the cloud exposure of Defender incident 12345. Azure resources: /subscriptions/<sub>/resourceGroups/rg-web-prod/providers/Microsoft.Storage/storageAccounts/stwebprod01. You own no alerts. Return your full report ending with your JSON block."
+        ]
+      }
+    ]
+  },
+  "scenario_policy": {
+    "evidence_tools": [
+      "get_incident",
+      "run_hunting_query",
+      "run_named_query"
+    ],
+    "change_triggers": [
+      "alerts",
+      "evidence",
+      "merge",
+      "comments",
+      "reopen",
+      "severity",
+      "agent_revision"
+    ],
+    "incident_write": "",
+    "hunt_memory": true
+  },
+  "harness_tools": [
+    "filesystem_read",
+    "filesystem_write",
+    "shell",
+    "web",
+    "subagents"
+  ],
+  "scenario": "ps-cloud-posture"
+}

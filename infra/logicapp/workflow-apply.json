@@ -1,0 +1,852 @@
+{
+  "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "applyUpdates": {
+      "type": "Bool",
+      "defaultValue": true
+    },
+    "writeComment": {
+      "type": "Bool",
+      "defaultValue": false
+    }
+  },
+  "triggers": {
+    "manual": {
+      "type": "Request",
+      "kind": "Http",
+      "description": "Nested-callable only: accessControl.triggers.allowedCallerIpAddresses = [] ('Only other Logic Apps') in logicapp.bicep.",
+      "inputs": {
+        "method": "POST",
+        "schema": {
+          "type": "object",
+          "required": [
+            "incidentId",
+            "run"
+          ],
+          "properties": {
+            "incidentId": {
+              "type": "string"
+            },
+            "run": {
+              "type": "object"
+            }
+          }
+        }
+      }
+    }
+  },
+  "actions": {
+    "Incident_id": {
+      "type": "Compose",
+      "runAfter": {},
+      "inputs": "@string(coalesce(triggerBody()?['incidentId'], ''))"
+    },
+    "Validate_input": {
+      "type": "If",
+      "runAfter": {
+        "Incident_id": [
+          "Succeeded"
+        ]
+      },
+      "description": "Same ID rules as the run workflow, and only a successful run result (ok = true).",
+      "expression": {
+        "and": [
+          {
+            "equals": [
+              "@or(and(isInt(outputs('Incident_id')), not(startsWith(outputs('Incident_id'), '-')), not(startsWith(outputs('Incident_id'), '+')), equals(outputs('Incident_id'), trim(outputs('Incident_id'))), lessOrEquals(length(outputs('Incident_id')), 12)), and(startsWith(outputs('Incident_id'), 'sentinel:'), equals(length(replace(outputs('Incident_id'), 'sentinel:', '')), sub(length(outputs('Incident_id')), 9)), isInt(replace(outputs('Incident_id'), 'sentinel:', '')), not(startsWith(replace(outputs('Incident_id'), 'sentinel:', ''), '-')), not(startsWith(replace(outputs('Incident_id'), 'sentinel:', ''), '+')), equals(replace(outputs('Incident_id'), 'sentinel:', ''), trim(replace(outputs('Incident_id'), 'sentinel:', ''))), equals(outputs('Incident_id'), trim(outputs('Incident_id'))), lessOrEquals(length(replace(outputs('Incident_id'), 'sentinel:', '')), 12)))",
+              true
+            ]
+          },
+          {
+            "equals": [
+              "@triggerBody()?['run']?['ok']",
+              true
+            ]
+          }
+        ]
+      },
+      "actions": {},
+      "else": {
+        "actions": {
+          "Respond_invalid_input": {
+            "type": "Response",
+            "kind": "Http",
+            "runAfter": {},
+            "inputs": {
+              "statusCode": 200,
+              "headers": {
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "ok": false,
+                "incidentId": "@outputs('Incident_id')",
+                "error": {
+                  "code": "InvalidInput",
+                  "message": "incidentId must be a Defender XDR incident ID or sentinel:<number>, and run.ok must be true."
+                },
+                "workflowRun": "@{workflow()?['run']?['name']}"
+              }
+            }
+          },
+          "Terminate_invalid_input": {
+            "type": "Terminate",
+            "runAfter": {
+              "Respond_invalid_input": [
+                "Succeeded"
+              ]
+            },
+            "inputs": {
+              "runStatus": "Failed",
+              "runError": {
+                "code": "InvalidInput",
+                "message": "Invalid apply input."
+              }
+            }
+          }
+        }
+      }
+    },
+    "Parse_proposal": {
+      "type": "ParseJson",
+      "runAfter": {
+        "Validate_input": [
+          "Succeeded"
+        ]
+      },
+      "inputs": {
+        "content": "@triggerBody()?['run']?['proposal']",
+        "schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "schema_version",
+            "incident_id",
+            "verdict",
+            "confidence",
+            "status",
+            "classification",
+            "determination",
+            "severity",
+            "scope_complete",
+            "uncovered_alert_ids",
+            "tags",
+            "comment"
+          ],
+          "properties": {
+            "schema_version": {
+              "type": "string",
+              "enum": [
+                "1.1",
+                "1.2",
+                "1.3"
+              ]
+            },
+            "incident_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "verdict": {
+              "type": "string",
+              "enum": [
+                "malicious",
+                "suspicious",
+                "benign",
+                "inconclusive"
+              ]
+            },
+            "confidence": {
+              "oneOf": [
+                { "type": "integer", "minimum": 0, "maximum": 99 },
+                { "type": "string", "enum": ["low", "medium", "high"] }
+              ]
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "resolved",
+                "inProgress",
+                "active"
+              ]
+            },
+            "classification": {
+              "type": "string",
+              "enum": [
+                "truePositive",
+                "falsePositive",
+                "informationalExpectedActivity",
+                "unknown"
+              ]
+            },
+            "determination": {
+              "type": "string",
+              "enum": [
+                "phishing",
+                "malware",
+                "compromisedAccount",
+                "notMalicious",
+                "notEnoughDataToValidate",
+                "other",
+                "unknown"
+              ]
+            },
+            "severity": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "enum": [
+                "high",
+                "medium",
+                "low",
+                "informational",
+                null
+              ]
+            },
+            "tags": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "comment": {
+              "type": "string",
+              "maxLength": 1000
+            },
+            "scope_complete": {
+              "type": "boolean"
+            },
+            "uncovered_alert_ids": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "recommended_actions": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "maxItems": 10,
+              "items": {
+                "type": "object"
+              }
+            },
+            "device_posture": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "maxItems": 5,
+              "items": {
+                "type": "object"
+              }
+            },
+            "cloud_exposure": {
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "update": {
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "actions_considered": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "maxItems": 10,
+              "items": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      },
+      "description": "Re-validates the proposal from the run workflow with the same schema before anything is written."
+    },
+    "Gate": {
+      "type": "Compose",
+      "runAfter": {
+        "Parse_proposal": [
+          "Succeeded"
+        ]
+      },
+      "inputs": {
+        "incidentIdMatches": "@equals(body('Parse_proposal')?['incident_id'], outputs('Incident_id'))",
+        "closeAllowed": "@and(equals(body('Parse_proposal')?['status'], 'resolved'), equals(body('Parse_proposal')?['scope_complete'], true), empty(body('Parse_proposal')?['uncovered_alert_ids']), if(equals(body('Parse_proposal')?['confidence'], 'high'), true, greaterOrEquals(int(if(equals(body('Parse_proposal')?['confidence'], 'medium'), '60', if(equals(body('Parse_proposal')?['confidence'], 'low'), '20', string(coalesce(body('Parse_proposal')?['confidence'], 0))))), 80)), equals(body('Parse_proposal')?['incident_id'], outputs('Incident_id')))",
+        "effectiveStatus": "@if(and(equals(body('Parse_proposal')?['status'], 'resolved'), equals(body('Parse_proposal')?['scope_complete'], true), empty(body('Parse_proposal')?['uncovered_alert_ids']), if(equals(body('Parse_proposal')?['confidence'], 'high'), true, greaterOrEquals(int(if(equals(body('Parse_proposal')?['confidence'], 'medium'), '60', if(equals(body('Parse_proposal')?['confidence'], 'low'), '20', string(coalesce(body('Parse_proposal')?['confidence'], 0))))), 80)), equals(body('Parse_proposal')?['incident_id'], outputs('Incident_id'))), 'resolved', if(equals(body('Parse_proposal')?['status'], 'resolved'), 'inProgress', body('Parse_proposal')?['status']))",
+        "requiresApproval": "@or(and(and(equals(body('Parse_proposal')?['status'], 'resolved'), equals(body('Parse_proposal')?['scope_complete'], true), empty(body('Parse_proposal')?['uncovered_alert_ids']), if(equals(body('Parse_proposal')?['confidence'], 'high'), true, greaterOrEquals(int(if(equals(body('Parse_proposal')?['confidence'], 'medium'), '60', if(equals(body('Parse_proposal')?['confidence'], 'low'), '20', string(coalesce(body('Parse_proposal')?['confidence'], 0))))), 80)), equals(body('Parse_proposal')?['incident_id'], outputs('Incident_id'))), not(equals(body('Parse_proposal')?['verdict'], 'malicious'))), contains(createArray('falsePositive', 'informationalExpectedActivity'), coalesce(body('Parse_proposal')?['classification'], 'unknown')), and(equals(body('Parse_proposal')?['classification'], 'truePositive'), not(contains(createArray('malicious', 'suspicious'), body('Parse_proposal')?['verdict']))))",
+        "benignClassification": "@contains(createArray('falsePositive', 'informationalExpectedActivity'), coalesce(body('Parse_proposal')?['classification'], 'unknown'))",
+        "verdictMismatch": "@or(and(equals(body('Parse_proposal')?['classification'], 'truePositive'), not(contains(createArray('malicious', 'suspicious'), body('Parse_proposal')?['verdict']))), and(contains(createArray('falsePositive', 'informationalExpectedActivity'), coalesce(body('Parse_proposal')?['classification'], 'unknown')), contains(createArray('malicious', 'suspicious'), body('Parse_proposal')?['verdict'])))"
+      },
+      "description": "Human approval is required (nothing applied automatically) for: any close except a malicious true positive, a benign classification (falsePositive / informationalExpectedActivity), and a verdict that contradicts the classification. Severity downgrades are checked in Severity_check. Approved changes are for the analyst or a custom part 4 (approval) to apply."
+    },
+    "Agent_reference": {
+      "type": "Compose",
+      "runAfter": {
+        "Gate": [
+          "Succeeded"
+        ]
+      },
+      "description": "Which agent and version produced the result (from the run workflow).",
+      "inputs": "@triggerBody()?['run']?['agent']"
+    },
+    "Init_agent_run": {
+      "type": "InitializeVariable",
+      "runAfter": {
+        "Agent_reference": [
+          "Succeeded"
+        ]
+      },
+      "description": "Run metadata from the run workflow; same variable names as before the split, so the write-back expressions are unchanged.",
+      "inputs": {
+        "variables": [
+          {
+            "name": "agentRun",
+            "type": "object",
+            "value": {
+              "id": "@triggerBody()?['run']?['agentResponseId']"
+            }
+          }
+        ]
+      }
+    },
+    "Init_attempts": {
+      "type": "InitializeVariable",
+      "runAfter": {
+        "Init_agent_run": [
+          "Succeeded"
+        ]
+      },
+      "inputs": {
+        "variables": [
+          {
+            "name": "attempts",
+            "type": "integer",
+            "value": "@int(coalesce(triggerBody()?['run']?['attempts'], 1))"
+          }
+        ]
+      }
+    },
+    "Memory_calls": {
+      "type": "Query",
+      "runAfter": {
+        "Init_attempts": [
+          "Succeeded"
+        ]
+      },
+      "inputs": {
+        "from": "@coalesce(triggerBody()?['run']?['memoryCalls'], createArray())",
+        "where": "@and(equals(item()?['type'], 'mcp_call'), equals(item()?['name'], 'get_investigation_memory'))"
+      }
+    },
+    "Memory_status": {
+      "type": "Compose",
+      "runAfter": {
+        "Memory_calls": [
+          "Succeeded"
+        ]
+      },
+      "description": "already_completed = the agent returned a stored result for an unchanged incident; nothing new to write.",
+      "inputs": "@if(empty(body('Memory_calls')), '', coalesce(json(coalesce(first(body('Memory_calls'))?['output'], '{}'))?['status'], ''))"
+    },
+    "Init_batch_pending": {
+      "type": "InitializeVariable",
+      "runAfter": {
+        "Memory_status": [
+          "Succeeded"
+        ]
+      },
+      "inputs": {
+        "variables": [
+          {
+            "name": "batchPending",
+            "type": "array",
+            "value": []
+          }
+        ]
+      }
+    },
+    "Init_batch_done": {
+      "type": "InitializeVariable",
+      "runAfter": {
+        "Init_batch_pending": [
+          "Succeeded"
+        ]
+      },
+      "inputs": {
+        "variables": [
+          {
+            "name": "batchDone",
+            "type": "array",
+            "value": []
+          }
+        ]
+      }
+    },
+    "Init_batch_rounds": {
+      "type": "InitializeVariable",
+      "runAfter": {
+        "Init_batch_done": [
+          "Succeeded"
+        ]
+      },
+      "inputs": {
+        "variables": [
+          {
+            "name": "batchRounds",
+            "type": "integer",
+            "value": 0
+          }
+        ]
+      }
+    },
+    "Apply_updates": {
+      "type": "If",
+      "runAfter": {
+        "Init_batch_rounds": [
+          "Succeeded"
+        ]
+      },
+      "description": "Writes the validated proposal to the Defender XDR incident in one Graph $batch call: status per gate (resolved only for a malicious true positive with closeAllowed), classification and determination (truePositive only), severity (only raised), merged tags, resolvingComment when resolving, and always one comment with the agent footer. Skipped for propose-only mode, a mismatching incident ID, or an unchanged incident (already_completed). Also skipped for a sentinel:<number> reference without a Defender XDR incident ID (Graph needs the Defender ID).",
+      "expression": {
+        "and": [
+          {
+            "equals": [
+              "@parameters('applyUpdates')",
+              true
+            ]
+          },
+          {
+            "equals": [
+              "@outputs('Gate')?['incidentIdMatches']",
+              true
+            ]
+          },
+          {
+            "not": {
+              "equals": [
+                "@outputs('Memory_status')",
+                "already_completed"
+              ]
+            }
+          },
+          {
+            "equals": [
+              "@isInt(outputs('Incident_id'))",
+              true
+            ]
+          }
+        ]
+      },
+      "actions": {
+        "Get_incident_current": {
+          "type": "Http",
+          "runAfter": {},
+          "description": "Current tags and severity: a PATCH replaces customTags (merged first); a lower proposed severity needs approval.",
+          "inputs": {
+            "method": "GET",
+            "uri": "https://graph.microsoft.com/v1.0/security/incidents/@{string(int(outputs('Incident_id')))}?$select=id,customTags,severity",
+            "authentication": {
+              "type": "ManagedServiceIdentity",
+              "audience": "https://graph.microsoft.com"
+            },
+            "retryPolicy": {
+              "type": "exponential",
+              "count": 4,
+              "interval": "PT10S",
+              "minimumInterval": "PT10S",
+              "maximumInterval": "PT1M"
+            }
+          }
+        },
+        "Patch_base": {
+          "type": "Compose",
+          "runAfter": {
+            "Severity_check": [
+              "Succeeded"
+            ]
+          },
+          "inputs": {
+            "status": "@{if(and(outputs('Gate')?['closeAllowed'], not(outputs('Gate')?['requiresApproval'])), 'resolved', if(equals(outputs('Gate')?['effectiveStatus'], 'resolved'), 'inProgress', outputs('Gate')?['effectiveStatus']))}",
+            "customTags": "@union(coalesce(body('Get_incident_current')?['customTags'], createArray()), coalesce(body('Parse_proposal')?['tags'], createArray()))"
+          }
+        },
+        "Patch_body": {
+          "type": "Compose",
+          "runAfter": {
+            "Patch_classified": [
+              "Succeeded"
+            ]
+          },
+          "description": "Severity only when the proposal raises it (a downgrade needs approval); resolvingComment only when resolving.",
+          "inputs": "@if(equals(outputs('Patch_classified')?['status'], 'resolved'), setProperty(if(or(equals(body('Parse_proposal')?['severity'], null), outputs('Severity_check')?['downgrade']), outputs('Patch_classified'), setProperty(outputs('Patch_classified'), 'severity', body('Parse_proposal')?['severity'])), 'resolvingComment', body('Parse_proposal')?['comment']), if(or(equals(body('Parse_proposal')?['severity'], null), outputs('Severity_check')?['downgrade']), outputs('Patch_classified'), setProperty(outputs('Patch_classified'), 'severity', body('Parse_proposal')?['severity'])))"
+        },
+        "Comment_text": {
+          "type": "Compose",
+          "runAfter": {
+            "Patch_body": [
+              "Succeeded"
+            ]
+          },
+          "description": "Always written, also when the incident is not resolved. Starts with the proposal comment ('AI triage: ...', ignored by change detection), then a footer naming agent, version, response and attempts.",
+          "inputs": "@{concat(if(greater(length(coalesce(body('Parse_proposal')?['comment'], '')), 850), concat(substring(body('Parse_proposal')?['comment'], 0, 849), '…'), coalesce(body('Parse_proposal')?['comment'], '')), decodeUriComponent('%0A%0A'), '— ', outputs('Agent_reference')?['name'], ' v', outputs('Agent_reference')?['version'], ' · response ', outputs('Agent_reference')?['responseId'], ' · attempts ', string(variables('attempts')))}"
+        },
+        "Set_batch_pending": {
+          "type": "SetVariable",
+          "runAfter": {
+            "Batch_requests": [
+              "Succeeded"
+            ]
+          },
+          "inputs": {
+            "name": "batchPending",
+            "value": "@if(parameters('writeComment'), createArray(outputs('Batch_requests')?['update'], outputs('Batch_requests')?['comment']), createArray(outputs('Batch_requests')?['update']))"
+          }
+        },
+        "Batch_until": {
+          "type": "Until",
+          "runAfter": {
+            "Set_batch_pending": [
+              "Succeeded"
+            ]
+          },
+          "description": "Graph answers $batch with 200 even when single requests inside are throttled. Requests answered with 429 or 5xx are resent alone after Retry-After (default 10 s, max 60 s), up to 4 rounds; answered requests are never repeated, so no duplicate comment.",
+          "expression": "@or(empty(variables('batchPending')), greaterOrEquals(variables('batchRounds'), 4))",
+          "limit": {
+            "count": 4,
+            "timeout": "PT10M"
+          },
+          "actions": {
+            "Count_batch_round": {
+              "type": "IncrementVariable",
+              "runAfter": {},
+              "inputs": {
+                "name": "batchRounds",
+                "value": 1
+              }
+            },
+            "Graph_batch": {
+              "type": "Http",
+              "runAfter": {
+                "Count_batch_round": [
+                  "Succeeded"
+                ]
+              },
+              "inputs": {
+                "method": "POST",
+                "uri": "https://graph.microsoft.com/v1.0/$batch",
+                "headers": {
+                  "Content-Type": "application/json"
+                },
+                "body": {
+                  "requests": "@variables('batchPending')"
+                },
+                "authentication": {
+                  "type": "ManagedServiceIdentity",
+                  "audience": "https://graph.microsoft.com"
+                },
+                "retryPolicy": {
+                  "type": "exponential",
+                  "count": 4,
+                  "interval": "PT10S",
+                  "minimumInterval": "PT10S",
+                  "maximumInterval": "PT1M"
+                }
+              }
+            },
+            "Retryable_responses": {
+              "type": "Query",
+              "runAfter": {
+                "Graph_batch": [
+                  "Succeeded"
+                ]
+              },
+              "inputs": {
+                "from": "@coalesce(body('Graph_batch')?['responses'], createArray())",
+                "where": "@or(equals(item()?['status'], 429), greaterOrEquals(item()?['status'], 500))"
+              }
+            },
+            "Final_responses": {
+              "type": "Query",
+              "runAfter": {
+                "Graph_batch": [
+                  "Succeeded"
+                ]
+              },
+              "inputs": {
+                "from": "@coalesce(body('Graph_batch')?['responses'], createArray())",
+                "where": "@and(not(equals(item()?['status'], 429)), less(item()?['status'], 500))"
+              }
+            },
+            "Retry_ids": {
+              "type": "Select",
+              "runAfter": {
+                "Keep_final_responses": [
+                  "Succeeded"
+                ]
+              },
+              "inputs": {
+                "from": "@body('Retryable_responses')",
+                "select": "@item()?['id']"
+              }
+            },
+            "Still_pending": {
+              "type": "Query",
+              "runAfter": {
+                "Retry_ids": [
+                  "Succeeded"
+                ]
+              },
+              "inputs": {
+                "from": "@variables('batchPending')",
+                "where": "@contains(body('Retry_ids'), item()?['id'])"
+              }
+            },
+            "Set_still_pending": {
+              "type": "SetVariable",
+              "runAfter": {
+                "Still_pending": [
+                  "Succeeded"
+                ]
+              },
+              "inputs": {
+                "name": "batchPending",
+                "value": "@body('Still_pending')"
+              }
+            },
+            "Wait_if_throttled": {
+              "type": "If",
+              "runAfter": {
+                "Set_still_pending": [
+                  "Succeeded"
+                ]
+              },
+              "expression": {
+                "and": [
+                  {
+                    "not": {
+                      "equals": [
+                        "@length(variables('batchPending'))",
+                        0
+                      ]
+                    }
+                  },
+                  {
+                    "less": [
+                      "@variables('batchRounds')",
+                      4
+                    ]
+                  }
+                ]
+              },
+              "actions": {
+                "Delay_retry_after": {
+                  "type": "Wait",
+                  "runAfter": {},
+                  "inputs": {
+                    "interval": {
+                      "count": "@min(60, max(5, int(coalesce(first(body('Retryable_responses'))?['headers']?['Retry-After'], '10'))))",
+                      "unit": "Second"
+                    }
+                  }
+                }
+              },
+              "else": {
+                "actions": {}
+              }
+            },
+            "Keep_final_responses": {
+              "type": "Foreach",
+              "runAfter": {
+                "Final_responses": [
+                  "Succeeded"
+                ],
+                "Retryable_responses": [
+                  "Succeeded"
+                ]
+              },
+              "foreach": "@body('Final_responses')",
+              "runtimeConfiguration": {
+                "concurrency": {
+                  "repetitions": 1
+                }
+              },
+              "actions": {
+                "Append_final_response": {
+                  "type": "AppendToArrayVariable",
+                  "runAfter": {},
+                  "inputs": {
+                    "name": "batchDone",
+                    "value": "@item()"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "Batch_update_response": {
+          "type": "Query",
+          "runAfter": {
+            "Batch_until": [
+              "Succeeded",
+              "Failed",
+              "TimedOut"
+            ]
+          },
+          "inputs": {
+            "from": "@variables('batchDone')",
+            "where": "@equals(item()?['id'], 'update')"
+          }
+        },
+        "Batch_comment_response": {
+          "type": "Query",
+          "runAfter": {
+            "Batch_until": [
+              "Succeeded",
+              "Failed",
+              "TimedOut"
+            ]
+          },
+          "inputs": {
+            "from": "@variables('batchDone')",
+            "where": "@equals(item()?['id'], 'comment')"
+          }
+        },
+        "Batch_results": {
+          "type": "Compose",
+          "runAfter": {
+            "Batch_update_response": [
+              "Succeeded"
+            ],
+            "Batch_comment_response": [
+              "Succeeded"
+            ]
+          },
+          "description": "HTTP status per batch request (200/201 = applied, empty = still throttled after 4 rounds) and the Graph error message if one was rejected.",
+          "inputs": {
+            "update": "@first(body('Batch_update_response'))?['status']",
+            "updateError": "@first(body('Batch_update_response'))?['body']?['error']?['message']",
+            "comment": "@first(body('Batch_comment_response'))?['status']",
+            "commentError": "@first(body('Batch_comment_response'))?['body']?['error']?['message']",
+            "rounds": "@variables('batchRounds')",
+            "stillThrottled": "@length(variables('batchPending'))"
+          }
+        },
+        "Patch_classified": {
+          "type": "Compose",
+          "runAfter": {
+            "Patch_base": [
+              "Succeeded"
+            ]
+          },
+          "description": "Classification and determination only for an automatic judgement: truePositive with a malicious or suspicious verdict. 'unknown' is left out (an analyst's classification stays); benign classifications and verdict mismatches need human approval and are not written.",
+          "inputs": "@if(or(equals(coalesce(body('Parse_proposal')?['classification'], 'unknown'), 'unknown'), outputs('Gate')?['benignClassification'], outputs('Gate')?['verdictMismatch']), outputs('Patch_base'), setProperty(setProperty(outputs('Patch_base'), 'classification', body('Parse_proposal')?['classification']), 'determination', body('Parse_proposal')?['determination']))"
+        },
+        "Batch_requests": {
+          "type": "Compose",
+          "runAfter": {
+            "Comment_text": [
+              "Succeeded"
+            ]
+          },
+          "description": "Graph requests for the write-back. The comment request is included only when writeComment is true: with MCP write-back on (default), the agent already wrote its own (delta) comment, and a second Logic App comment would repeat it.",
+          "inputs": {
+            "update": {
+              "id": "update",
+              "method": "PATCH",
+              "url": "/security/incidents/@{string(int(outputs('Incident_id')))}",
+              "headers": {
+                "Content-Type": "application/json"
+              },
+              "body": "@outputs('Patch_body')"
+            },
+            "comment": {
+              "id": "comment",
+              "method": "POST",
+              "url": "/security/incidents/@{string(int(outputs('Incident_id')))}/comments",
+              "headers": {
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "@@odata.type": "microsoft.graph.security.alertComment",
+                "comment": "@{outputs('Comment_text')}"
+              }
+            }
+          }
+        },
+        "Severity_check": {
+          "type": "Compose",
+          "runAfter": {
+            "Get_incident_current": [
+              "Succeeded"
+            ]
+          },
+          "description": "Severity is only raised automatically. A proposed severity below the current one needs human approval and is not written.",
+          "inputs": {
+            "current": "@body('Get_incident_current')?['severity']",
+            "proposed": "@body('Parse_proposal')?['severity']",
+            "downgrade": "@and(not(equals(body('Parse_proposal')?['severity'], null)), less(indexOf('informational|low|medium|high', coalesce(body('Parse_proposal')?['severity'], 'none')), indexOf('informational|low|medium|high', coalesce(body('Get_incident_current')?['severity'], 'informational'))))"
+          }
+        }
+      },
+      "else": {
+        "actions": {}
+      }
+    },
+    "Result": {
+      "type": "Compose",
+      "runAfter": {
+        "Apply_updates": [
+          "Succeeded",
+          "Failed",
+          "Skipped",
+          "TimedOut"
+        ]
+      },
+      "inputs": {
+        "incidentId": "@outputs('Incident_id')",
+        "gate": "@outputs('Gate')",
+        "agentResponseId": "@variables('agentRun')?['id']",
+        "proposal": "@body('Parse_proposal')",
+        "report": "@triggerBody()?['run']?['report']",
+        "attempts": "@variables('attempts')",
+        "agent": "@outputs('Agent_reference')",
+        "memoryStatus": "@outputs('Memory_status')",
+        "updates": {
+          "applyUpdates": "@parameters('applyUpdates')",
+          "results": "@coalesce(actions('Batch_results')?['outputs'], json('{}'))"
+        },
+        "approvalNeeded": {
+          "close": "@and(outputs('Gate')?['closeAllowed'], outputs('Gate')?['requiresApproval'])",
+          "classification": "@or(outputs('Gate')?['benignClassification'], outputs('Gate')?['verdictMismatch'])",
+          "severityDowngrade": "@coalesce(actions('Severity_check')?['outputs']?['downgrade'], false)"
+        }
+      }
+    },
+    "Respond_result": {
+      "type": "Response",
+      "kind": "Http",
+      "runAfter": {
+        "Result": [
+          "Succeeded"
+        ]
+      },
+      "inputs": {
+        "statusCode": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": "@outputs('Result')"
+      }
+    }
+  },
+  "outputs": {}
+}

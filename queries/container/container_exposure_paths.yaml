@@ -1,0 +1,69 @@
+id: container_exposure_paths
+title: Attack paths from the cluster identities (Exposure Graph)
+description: 'Paths from identities the cluster can authenticate as: GroupMediated (identity -> group -> resource with role),
+  LateralMovement (permissions on other clusters or node pools), VmConnectivity (permissions on VMs). Empty = no attack paths.
+  Run only when container_exposure_identity returned FROM_CLUSTER rows. (EQC4, replaces EQ9, EQ11, EQ12)'
+scenarios:
+- container
+entity_types:
+- cloud
+tables:
+- ExposureGraphNodes
+- ExposureGraphEdges
+default_hours: 24
+max_hours: 720
+state_table: true
+params:
+  clusters:
+    type: text[]
+    required: true
+kql: |-
+  let ClusterNames = {clusters};
+  let ClusterNode = ExposureGraphNodes
+      | where NodeName in~ (ClusterNames)
+      | where NodeLabel in (dynamic(["microsoft.containerservice/managedclusters", "microsoft.kubernetes/connectedclusters"]))
+      | project NodeId, NodeName;
+  let Hop1Identities = ExposureGraphEdges
+  | where SourceNodeId in ((ClusterNode | project NodeId))
+  | where EdgeLabel == "can authenticate as"
+  | where TargetNodeLabel in ("managedidentity", "serviceprincipal")
+  | project IdentityId = TargetNodeId, IdentityName = TargetNodeName, IdentityLabel = TargetNodeLabel;
+  let Groups = ExposureGraphEdges
+  | where SourceNodeId in ((Hop1Identities | project IdentityId))
+  | where EdgeLabel == "member of" and TargetNodeLabel == "group"
+  | project IdentityId = SourceNodeId, GroupId = TargetNodeId, GroupName = TargetNodeName;
+  let GroupResources = ExposureGraphEdges
+  | where EdgeLabel in ("has permissions to", "has role on")
+  | where SourceNodeId in ((Groups | project GroupId))
+  | where not(TargetNodeLabel in ("user", "group", "entra-userCookie", "serviceprincipal", "managedidentity",
+      "mdcSecurityRecommendation", "mdcManagementRecommendation", "mdcAuditingRecommendation", "Cve"))
+  | extend Roles = parse_json(tostring(EdgeProperties.rawData))
+  | mv-expand RoleRaw = parse_json(tostring(Roles.permissions.roles))
+  | extend RoleName = tostring(parse_json(tostring(RoleRaw)).name)
+  | join kind=inner Groups on $left.SourceNodeId == $right.GroupId
+  | join kind=inner Hop1Identities on IdentityId
+  | project PathType = "GroupMediated", IdentityName, GroupName, TargetName = TargetNodeName, TargetLabel = TargetNodeLabel,
+      RoleName = coalesce(RoleName, "Unknown");
+  let OtherClusterLabels = dynamic(["microsoft.containerservice/managedclusters", "microsoft.kubernetes/connectedclusters", "K8s-nodepool"]);
+  let LateralMovement = ExposureGraphEdges
+  | where EdgeLabel == "has permissions to" and TargetNodeLabel in (OtherClusterLabels)
+  | where SourceNodeId in ((Hop1Identities | project IdentityId))
+  | extend Roles = parse_json(tostring(EdgeProperties.rawData))
+  | mv-expand RoleRaw = parse_json(tostring(Roles.permissions.roles))
+  | extend RoleName = tostring(parse_json(tostring(RoleRaw)).name)
+  | join kind=inner Hop1Identities on $left.SourceNodeId == $right.IdentityId
+  | where not(TargetNodeName in~ (ClusterNames))
+  | project PathType = "LateralMovement", IdentityName, GroupName = "", TargetName = TargetNodeName, TargetLabel = TargetNodeLabel,
+      RoleName = coalesce(RoleName, "Unknown");
+  let VmAccess = ExposureGraphEdges
+  | where EdgeLabel == "has permissions to" and TargetNodeLabel == "microsoft.compute/virtualmachines"
+  | where SourceNodeId in ((Hop1Identities | project IdentityId))
+  | extend Roles = parse_json(tostring(EdgeProperties.rawData))
+  | mv-expand RoleRaw = parse_json(tostring(Roles.permissions.roles))
+  | extend RoleName = tostring(parse_json(tostring(RoleRaw)).name)
+  | join kind=inner Hop1Identities on $left.SourceNodeId == $right.IdentityId
+  | project PathType = "VmConnectivity", IdentityName, GroupName = "", TargetName = TargetNodeName, TargetLabel = TargetNodeLabel,
+      RoleName = coalesce(RoleName, "Unknown");
+  union GroupResources, LateralMovement, VmAccess
+  | order by PathType asc, TargetLabel asc
+  | take 500

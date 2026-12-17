@@ -1,0 +1,54 @@
+id: device_rare_process_first_seen
+title: Process hashes first seen in the window and rare across the fleet
+description: 'Executed SHA256 hashes that never ran anywhere in the fleet during the preceding baseline_days and ran on at most
+  max_devices devices, with file names, folders, parents, accounts and a sample command line. User-writable paths (Users,
+  AppData, Temp, ProgramData, Downloads, /tmp, /dev/shm) rank first; TotalRows and QueryTruncated expose omitted rows. Software updates also produce new hashes, so treat rows
+  as triage leads.'
+scenarios:
+- device
+- hunting
+entity_types:
+- device
+- file
+tables:
+- DeviceProcessEvents
+default_hours: 24
+max_hours: 168
+params:
+  devices:
+    type: device[]
+    required: false
+  baseline_days:
+    type: int
+    required: false
+    default: 14
+    min: 1
+    max: 23
+  max_devices:
+    type: int
+    required: false
+    default: 2
+    min: 1
+    max: 50
+kql: |-
+  let window = DeviceProcessEvents
+      | where Timestamp between ({start} .. {end})
+      | where isnotempty(SHA256)
+      | summarize FleetDevices = dcount(DeviceId), Executions = count(), DeviceNames = make_set(DeviceName, 5), FirstSeen = min(Timestamp),
+          LastSeen = max(Timestamp), FileNames = make_set(FileName, 3), Folders = make_set(FolderPath, 3), Parents = make_set(InitiatingProcessFileName, 5),
+          Accounts = make_set(AccountName, 5), SampleCommand = take_any(substring(ProcessCommandLine, 0, 300))
+          by SHA256
+      | where FleetDevices <= {max_devices};
+  let baseline = DeviceProcessEvents
+      | where Timestamp between (({start} - {baseline_days} * 1d) .. {start})
+      | where isnotempty(SHA256)
+      | summarize by SHA256;
+  let rare = materialize(window
+      | join kind=leftanti baseline on SHA256
+      | where array_length({devices}) == 0 or DeviceNames has_any ({devices}));
+  let total = toscalar(rare | summarize count());
+  rare
+  | extend UserWritable = tostring(Folders) matches regex @"(?i)(\\users\\|\\appdata\\|\\temp\\|\\programdata\\|\\downloads\\|\\perflogs\\|\\recycle|/tmp/|/dev/shm/|/var/tmp/)"
+  | order by UserWritable desc, FleetDevices asc, FirstSeen desc
+  | take 200
+  | extend TotalRows = total, QueryTruncated = total > 200

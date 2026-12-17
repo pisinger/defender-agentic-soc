@@ -1,0 +1,48 @@
+id: network_inbound_public_accepted
+title: Inbound connections accepted from public IPs
+description: 'Inbound connections that devices accepted from public IPs, per device, local port and process, with distinct
+  sources and whether the device accepted public connections on that port in the preceding baseline_days. Remote-access
+  services (RDP, SSH, SMB, WinRM) and then new ports rank first; confirm the exposure is intended.'
+scenarios:
+- network
+- hunting
+- device
+entity_types:
+- device
+- ip
+tables:
+- DeviceNetworkEvents
+- DeviceInfo
+default_hours: 168
+max_hours: 168
+params:
+  devices:
+    type: device[]
+    required: false
+  baseline_days:
+    type: int
+    required: false
+    default: 14
+    min: 1
+    max: 23
+kql: |-
+  let inbound = (t0: datetime, t1: datetime) {{
+      DeviceNetworkEvents
+      | where Timestamp between (t0 .. t1)
+      | where ActionType == "InboundConnectionAccepted" and RemoteIPType == "Public"
+  }};
+  let baseline = inbound({start} - {baseline_days} * 1d, {start}) | summarize by DeviceId, LocalPort;
+  let facing = DeviceInfo
+      | where Timestamp between ({start} .. {end})
+      | summarize arg_max(Timestamp, IsInternetFacing) by DeviceId;
+  inbound({start}, {end})
+  | where array_length({devices}) == 0 or DeviceName in~ ({devices})
+  | summarize Connections = count(), DistinctSources = dcount(RemoteIP), SampleSources = make_set(RemoteIP, 5), Processes = make_set(tolower(InitiatingProcessFileName), 3),
+      First = min(Timestamp), Last = max(Timestamp)
+      by DeviceId, DeviceName, LocalPort
+  | join kind=leftouter (baseline | extend SeenInBaseline = true) on DeviceId, LocalPort
+  | join kind=leftouter facing on DeviceId
+  | extend NewPort = isnull(SeenInBaseline), RemoteAccessPort = LocalPort in (22, 23, 135, 139, 445, 3389, 5900, 5985, 5986)
+  | project DeviceName, LocalPort, Processes, NewPort, RemoteAccessPort, IsInternetFacing, Connections, DistinctSources, SampleSources, First, Last
+  | order by RemoteAccessPort desc, NewPort desc, DistinctSources desc
+  | take 200

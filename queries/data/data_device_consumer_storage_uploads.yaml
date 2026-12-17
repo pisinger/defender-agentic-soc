@@ -1,0 +1,91 @@
+id: data_device_consumer_storage_uploads
+title: Device connections to personal cloud storage, file-transfer, paste and consumer GenAI sites
+description: Successful connections from devices to well-known consumer storage, file-transfer, paste and GenAI domains, per device,
+  account, process and domain, flagging device and domain pairs first seen against the preceding baseline_days and command-line or sync tools
+  (rclone, curl, PowerShell and similar) rather than browsers. Connection telemetry shows reach, not upload volume; pair with
+  data_archive_staging_then_upload and confirm with the user before concluding exfiltration.
+scenarios:
+- data
+- device
+- hunting
+entity_types:
+- device
+- user
+- domain
+tables:
+- DeviceNetworkEvents
+default_hours: 24
+max_hours: 504
+params:
+  devices:
+    type: device[]
+    required: false
+  upns:
+    type: upn[]
+    required: false
+  baseline_days:
+    type: int
+    required: false
+    default: 7
+    min: 1
+    max: 9
+  min_connections:
+    type: int
+    required: false
+    default: 1
+    min: 1
+    max: 10000
+kql: |-
+  let sites = datatable(Domain: string, Category: string) [
+      "dropbox.com", "storage", "dropboxusercontent.com", "storage", "drive.google.com", "storage", "drive.usercontent.google.com", "storage",
+      "onedrive.live.com", "storage", "storage.live.com", "storage", "1drv.ms", "storage", "box.com", "storage", "boxcloud.com", "storage",
+      "mega.nz", "storage", "mega.io", "storage", "mega.co.nz", "storage", "pcloud.com", "storage", "icloud.com", "storage", "sync.com", "storage",
+      "mediafire.com", "storage", "4shared.com", "storage", "yandex.disk", "storage", "disk.yandex.com", "storage",
+      "wetransfer.com", "transfer", "we.tl", "transfer", "sendspace.com", "transfer", "gofile.io", "transfer", "file.io", "transfer",
+      "transfer.sh", "transfer", "temp.sh", "transfer", "files.fm", "transfer", "filebin.net", "transfer", "catbox.moe", "transfer",
+      "litterbox.catbox.moe", "transfer", "anonfiles.com", "transfer", "bashupload.com", "transfer", "oshi.at", "transfer",
+      "uploadfiles.io", "transfer", "filetransfer.io", "transfer", "swisstransfer.com", "transfer", "smash.gg", "transfer",
+      "pastebin.com", "paste", "paste.ee", "paste", "hastebin.com", "paste", "privatebin.net", "paste", "rentry.co", "paste",
+      "dpaste.org", "paste", "dpaste.com", "paste", "paste.rs", "paste", "controlc.com", "paste", "justpaste.it", "paste", "termbin.com", "paste",
+      "ghostbin.site", "paste", "pastes.io", "paste",
+      "chatgpt.com", "genai", "chat.openai.com", "genai", "claude.ai", "genai", "gemini.google.com", "genai", "perplexity.ai", "genai",
+      "poe.com", "genai", "chat.deepseek.com", "genai", "chat.mistral.ai", "genai", "huggingface.co", "genai", "character.ai", "genai",
+      "grok.com", "genai", "you.com", "genai", "copilot.microsoft.com", "genai", "chat.qwen.ai", "genai", "kimi.com", "genai"];
+  let browsers = dynamic(["msedge.exe", "chrome.exe", "firefox.exe", "brave.exe", "opera.exe", "iexplore.exe", "safari", "vivaldi.exe", "msedgewebview2.exe"]);
+  let tools = dynamic(["rclone.exe", "rclone", "curl.exe", "curl", "wget.exe", "wget", "powershell.exe", "pwsh.exe", "pwsh", "python.exe", "python3",
+      "bitsadmin.exe", "certutil.exe", "megacmd.exe", "megasync.exe", "nc.exe", "ncat.exe", "winscp.exe", "filezilla.exe", "cmd.exe", "bash", "sh"]);
+  let conns = materialize(DeviceNetworkEvents
+      | where Timestamp between (({start} - {baseline_days} * 1d) .. {end})
+      | where ActionType in ("ConnectionSuccess", "HttpConnectionInspected", "SslConnectionInspected")
+      | where isnotempty(RemoteUrl)
+      | where RemoteUrl has_any ("dropbox", "google.com", "live.com", "1drv.ms", "box.com", "boxcloud", "mega", "pcloud", "icloud", "sync.com",
+          "mediafire", "4shared", "yandex", "transfer", "we.tl", "sendspace", "gofile", "file.io", "temp.sh", "files.fm", "filebin", "catbox",
+          "anonfiles", "bashupload", "oshi.at", "uploadfiles", "smash.gg", "paste", "hastebin", "privatebin", "rentry", "controlc", "termbin",
+          "ghostbin", "chatgpt", "openai", "claude.ai", "perplexity", "poe.com", "deepseek", "mistral", "huggingface", "character.ai", "grok",
+          "you.com", "copilot.microsoft.com", "qwen", "kimi")
+      | where array_length({devices}) == 0 or DeviceName has_any ({devices})
+      | where array_length({upns}) == 0 or InitiatingProcessAccountUpn in~ ({upns})
+      | extend Host = tolower(extract(@"^(?:[a-z]+://)?([^/:]+)", 1, RemoteUrl))
+      | extend Parts = split(Host, ".")
+      | extend N = array_length(Parts)
+      | extend Cand = pack_array(strcat_array(array_slice(Parts, N - 2, N - 1), "."), strcat_array(array_slice(Parts, N - 3, N - 1), "."),
+          strcat_array(array_slice(Parts, N - 4, N - 1), "."))
+      | mv-expand Cand to typeof(string)
+      | join kind=inner hint.strategy=broadcast sites on $left.Cand == $right.Domain
+      | summarize arg_max(strlen(Domain), Domain, Category, DeviceName, RemoteUrl, RemoteIP, InitiatingProcessFileName, InitiatingProcessCommandLine,
+          InitiatingProcessAccountUpn, InitiatingProcessAccountName) by ReportId, DeviceId, Timestamp
+      | project Timestamp, DeviceId, DeviceName, Domain, Category, RemoteUrl, RemoteIP, Process = tolower(InitiatingProcessFileName),
+          CommandLine = InitiatingProcessCommandLine, Account = coalesce(InitiatingProcessAccountUpn, InitiatingProcessAccountName));
+  let seen = conns | where Timestamp < {start} | distinct DeviceId, Domain;
+  conns
+  | where Timestamp >= {start}
+  | join kind=leftouter (seen | extend Known = true) on DeviceId, Domain
+  | summarize Connections = count(), Hosts = make_set(substring(RemoteUrl, 0, 120), 5), RemoteIPs = make_set(RemoteIP, 5),
+      SampleCommandLines = make_set(substring(CommandLine, 0, 200), 3), First = min(Timestamp), Last = max(Timestamp),
+      KnownHits = countif(Known == true) by DeviceName, Account, Process, Domain, Category
+  | where Connections >= {min_connections}
+  | extend FirstSeen = KnownHits == 0
+  | extend ToolProcess = Process in (tools), Browser = Process in (browsers)
+  | extend Score = iff(ToolProcess, 3, 0) + iff(not(Browser) and not(ToolProcess), 1, 0) + iff(Category in ("transfer", "paste"), 2, 1) + iff(FirstSeen, 2, 0)
+  | order by Score desc, Connections desc
+  | take 200

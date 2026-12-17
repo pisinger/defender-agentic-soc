@@ -1,0 +1,38 @@
+id: container_exposure_admin_blast
+title: Blast radius of cluster admins (Exposure Graph)
+description: 'Principals with permissions on the cluster and what else they have permissions on: resource count, resource
+  types, high-privilege roles (Owner, Contributor, User Access Administrator), sample resources. Run only when container_exposure_identity
+  returned TO_CLUSTER rows. (EQ5)'
+scenarios:
+- container
+entity_types:
+- cloud
+tables:
+- ExposureGraphEdges
+default_hours: 24
+max_hours: 720
+state_table: true
+params:
+  clusters:
+    type: text[]
+    required: true
+kql: |-
+  let ClusterNames = {clusters};
+  let ClusterUsers = ExposureGraphEdges
+  | where EdgeLabel == "has permissions to" and TargetNodeName in~ (ClusterNames)
+  | where TargetNodeLabel in (dynamic(["microsoft.containerservice/managedclusters", "microsoft.kubernetes/connectedclusters"]))
+  | distinct SourceNodeId, SourceNodeName, SourceNodeLabel;
+  ExposureGraphEdges
+  | where EdgeLabel == "has permissions to"
+  | join kind=inner ClusterUsers on $left.SourceNodeId == $right.SourceNodeId
+  | where not(TargetNodeName in~ (ClusterNames))
+  | extend Roles = parse_json(tostring(EdgeProperties.rawData.permissions))
+  | mv-expand RoleRaw = parse_json(tostring(Roles.roles))
+  | extend Role = parse_json(tostring(RoleRaw))
+  | project UserName = SourceNodeName, UserType = SourceNodeLabel1, TargetResource = TargetNodeName,
+      TargetResourceType = TargetNodeLabel, RoleName = tostring(Role.name)
+  | summarize ResourceCount = dcount(TargetResource), ResourceTypes = make_set(TargetResourceType, 10),
+      HighPrivRoles = make_set_if(RoleName, RoleName in ("Owner", "Contributor", "User Access Administrator")),
+      SampleResources = make_set(TargetResource, 10) by UserName, UserType
+  | order by ResourceCount desc
+  | take 100

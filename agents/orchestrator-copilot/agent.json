@@ -1,0 +1,66 @@
+{
+  "name": "ps-incident-orchestrator-copilot",
+  "model": "gpt-6.1-sol",
+  "description": "On-demand incident orchestrator and lead investigator using the Microsoft Copilot harness for lab evaluation; investigates the incident itself, delegates domain alerts to the same specialist agents and merges their findings.",
+  "instructions": "instructions.md",
+  "mcp": {
+    "server_label": "defender",
+    "require_approval": "never",
+    "allowed_tools": [
+      "get_incident",
+      "get_incident_case",
+      "add_incident_case_tasks",
+      "run_hunting_query",
+      "run_named_query",
+      "list_queries",
+      "get_available_data_sources",
+      "get_data_source_schema",
+      "get_tenant_footprint",
+      "match_threat_indicators",
+      "lookup_threat_intel",
+      "get_investigation_memory",
+      "get_long_term_memory",
+      "get_entity_history",
+      "save_entity_finding",
+      "get_closed_incident_history",
+      "get_entity_alert_profile",
+      "add_incident_comment",
+      "add_incident_tags",
+      "update_incident",
+      "save_agent_run_artifact"
+    ]
+  },
+  "a2a_agents": [
+    "phishing-triage",
+    "user-investigation",
+    "app-investigation",
+    "device-investigation",
+    "agent-investigation",
+    "container-investigation",
+    "cloud-posture"
+  ],
+  "scenario_policy": {
+    "evidence_tools": [
+      "get_incident",
+      "run_hunting_query",
+      "run_named_query"
+    ],
+    "change_triggers": [
+      "alerts",
+      "evidence",
+      "merge",
+      "comments",
+      "reopen",
+      "severity",
+      "classification",
+      "agent_revision"
+    ],
+    "incident_write": "orchestrator",
+    "case_task_write": "orchestrator"
+  },
+  "harness_tools": [
+    "filesystem_read"
+  ],
+  "scenario": "ps-incident-orchestrator-copilot",
+  "harness": "copilot"
+}

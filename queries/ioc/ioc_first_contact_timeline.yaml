@@ -1,0 +1,118 @@
+id: ioc_first_contact_timeline
+title: First contact of each indicator with the tenant and the first entities it touched
+description: Per supplied IP, domain (with subdomains) or SHA256, the first and last time it appears in device network, process
+  and file events, email (sender, URL, attachment), Safe Links clicks, Entra sign-ins and cloud app events, the table of first
+  contact, total hits and entities, and the entities reached within early_hours of first contact, with their own first times.
+  Use it to set the incident start and the initial scope. MayPredateWindow true means first contact lies within a day of the window
+  start, so rerun with a longer window. A shared, CDN or cloud-provider IP or domain has no meaningful first contact without corroboration.
+scenarios:
+- ioc
+- incident
+- hunting
+entity_types:
+- ip
+- domain
+- file
+tables:
+- DeviceNetworkEvents
+- DeviceProcessEvents
+- DeviceFileEvents
+- EmailEvents
+- EmailUrlInfo
+- EmailAttachmentInfo
+- UrlClickEvents
+- EntraIdSignInEvents
+- CloudAppEvents
+default_hours: 720
+max_hours: 720
+params:
+  ips:
+    type: ip[]
+    required: false
+  domains:
+    type: domain[]
+    required: false
+  sha256s:
+    type: sha256[]
+    required: false
+  early_hours:
+    type: int
+    required: false
+    default: 24
+    min: 1
+    max: 168
+require_any:
+- ips
+- domains
+- sha256s
+kql: |-
+  let ipList = toscalar(print v = {ips} | mv-expand v to typeof(string) | summarize make_set(tolower(v)));
+  let ipMapped = toscalar(print v = {ips} | mv-expand v to typeof(string) | summarize make_set(strcat("::ffff:", tolower(v))));
+  let domainList = toscalar(print v = {domains} | mv-expand v to typeof(string) | summarize make_set(tolower(v)));
+  let hashList = toscalar(print v = {sha256s} | mv-expand v to typeof(string) | summarize make_set(tolower(v)));
+  let norm = (ip: string) {{ replace_string(tolower(ip), "::ffff:", "") }};
+  let hostOf = (u: string) {{ tolower(trim_end(@"\.", extract(@"^(?:[A-Za-z][A-Za-z0-9+.-]*://)?(?:[^@/]*@)?([^/:?#\s\\]+)", 1, u))) }};
+  let domMatch = (h: string) {{ tostring(set_intersect(pack_array(h, extract(@"([^.]+\.[^.]+\.[^.]+\.[^.]+)$", 1, h),
+      extract(@"([^.]+\.[^.]+\.[^.]+)$", 1, h), extract(@"([^.]+\.[^.]+)$", 1, h)), domainList)[0]) }};
+  let rows = materialize(union
+      (DeviceNetworkEvents
+      | where Timestamp between ({start} .. {end})
+      | where RemoteIP in~ (ipList) or RemoteIP in~ (ipMapped) or RemoteUrl has_any (domainList)
+      | extend IpHit = iff(norm(RemoteIP) in (ipList), norm(RemoteIP), "")
+      | project Timestamp, Indicator = iff(isnotempty(IpHit), IpHit, domMatch(hostOf(RemoteUrl))), IndicatorType = iff(isnotempty(IpHit), "ip", "domain"),
+          SourceTable = "DeviceNetworkEvents", EntityType = "device", Entity = DeviceName),
+      (DeviceProcessEvents
+      | where Timestamp between ({start} .. {end})
+      | where SHA256 in~ (hashList)
+      | project Timestamp, Indicator = tolower(SHA256), IndicatorType = "sha256", SourceTable = "DeviceProcessEvents", EntityType = "device", Entity = DeviceName),
+      (DeviceFileEvents
+      | where Timestamp between ({start} .. {end})
+      | where SHA256 in~ (hashList) or FileOriginUrl has_any (domainList)
+      | extend HashHit = iff(tolower(SHA256) in (hashList), tolower(SHA256), "")
+      | project Timestamp, Indicator = iff(isnotempty(HashHit), HashHit, domMatch(hostOf(FileOriginUrl))), IndicatorType = iff(isnotempty(HashHit), "sha256", "domain"),
+          SourceTable = "DeviceFileEvents", EntityType = "device", Entity = DeviceName),
+      (EmailEvents
+      | where Timestamp between ({start} .. {end})
+      | where SenderIPv4 in (ipList) or SenderIPv6 in~ (ipList) or SenderFromDomain has_any (domainList) or SenderMailFromDomain has_any (domainList)
+      | extend IpHit = tolower(iff(SenderIPv4 in (ipList), SenderIPv4, iff(tolower(SenderIPv6) in (ipList), SenderIPv6, "")))
+      | extend DomHit = iff(isnotempty(domMatch(tolower(SenderFromDomain))), domMatch(tolower(SenderFromDomain)), domMatch(tolower(SenderMailFromDomain)))
+      | project Timestamp, Indicator = iff(isnotempty(IpHit), IpHit, DomHit), IndicatorType = iff(isnotempty(IpHit), "ip", "domain"),
+          SourceTable = "EmailEvents", EntityType = "mailbox", Entity = RecipientEmailAddress),
+      (EmailUrlInfo
+      | where Timestamp between ({start} .. {end})
+      | where UrlDomain has_any (domainList)
+      | project Timestamp, NetworkMessageId, Indicator = domMatch(tolower(UrlDomain))
+      | join kind=inner (EmailEvents | where Timestamp between ({start} .. {end}) | project NetworkMessageId, RecipientEmailAddress) on NetworkMessageId
+      | project Timestamp, Indicator, IndicatorType = "domain", SourceTable = "EmailUrlInfo", EntityType = "mailbox", Entity = RecipientEmailAddress),
+      (EmailAttachmentInfo
+      | where Timestamp between ({start} .. {end})
+      | where SHA256 in~ (hashList)
+      | project Timestamp, Indicator = tolower(SHA256), IndicatorType = "sha256", SourceTable = "EmailAttachmentInfo", EntityType = "mailbox", Entity = RecipientEmailAddress),
+      (UrlClickEvents
+      | where Timestamp between ({start} .. {end})
+      | where Url has_any (domainList)
+      | project Timestamp, Indicator = domMatch(hostOf(Url)), IndicatorType = "domain", SourceTable = "UrlClickEvents", EntityType = "user", Entity = AccountUpn),
+      (EntraIdSignInEvents
+      | where Timestamp between ({start} .. {end})
+      | where IPAddress in~ (ipList)
+      | project Timestamp, Indicator = tolower(IPAddress), IndicatorType = "ip", SourceTable = "EntraIdSignInEvents", EntityType = "user", Entity = AccountUpn),
+      (CloudAppEvents
+      | where Timestamp between ({start} .. {end})
+      | where IPAddress in~ (ipList)
+      | project Timestamp, Indicator = tolower(IPAddress), IndicatorType = "ip", SourceTable = "CloudAppEvents", EntityType = "user",
+          Entity = coalesce(AccountDisplayName, AccountObjectId))
+      | where isnotempty(Indicator)
+      | extend Entity = iff(isempty(Entity), "(unknown)", Entity));
+  let perEntity = rows
+      | summarize arg_min(Timestamp, SourceTable), LastSeen = max(Timestamp), Hits = count() by Indicator, IndicatorType, EntityType, Entity;
+  perEntity
+  | join kind=inner (perEntity | summarize IndicatorFirst = min(Timestamp) by Indicator) on Indicator
+  | extend IsEarly = Timestamp <= IndicatorFirst + {early_hours} * 1h
+  | summarize FirstSeen = min(Timestamp), LastSeen = max(LastSeen), TotalHits = sum(Hits), Entities = count(), EarlyEntities = countif(IsEarly),
+      FirstTable = take_anyif(SourceTable, Timestamp == IndicatorFirst), Tables = make_set(SourceTable),
+      FirstEntities = make_list_if(strcat(format_datetime(Timestamp, "yyyy-MM-dd HH:mm"), " ", EntityType, ":", Entity, " (", SourceTable, ")"), IsEarly, 10)
+      by Indicator, IndicatorType
+  | extend FirstEntities = array_sort_asc(FirstEntities), MayPredateWindow = FirstSeen < {start} + 1d
+  | project Indicator, IndicatorType, FirstSeen, FirstTable, LastSeen, TotalHits, Entities, EarlyEntities, FirstEntities, Tables, MayPredateWindow
+  | order by FirstSeen asc
+  | take 500

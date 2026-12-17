@@ -1,0 +1,27 @@
+id: agent_runtime_overview
+title: AI agent runtime overview
+description: 'Runtime events of the agents (InvokeAgent, ExecuteTool*, InferenceCall, AISpanOutput, CopilotInteraction) per
+  action type: count, callers, first/last, and how many came from outside Microsoft''s cloud with which ISPs. (Q15, Q46, Q49)'
+scenarios:
+- agent
+- incident
+entity_types:
+- agent
+tables:
+- CloudAppEvents
+default_hours: 168
+max_hours: 720
+params:
+  agents:
+    type: agent[]
+    required: true
+kql: |-
+  CloudAppEvents
+  | where Timestamp between ({start} .. {end})
+  | where ActionType in ("InvokeAgent", "ExecuteToolBySDK", "ExecuteToolByGateway", "InferenceCall", "AISpanOutput", "CopilotInteraction")
+  | extend R = parse_json(RawEventData)
+  | extend Agent = coalesce(tostring(R.TargetAgentName), tostring(R.AgentName), tostring(R.CopilotEventData.TargetAgentName))
+  | where Agent in~ ({agents}) or tostring(R.AgentId) in ({agents})
+  | summarize Events = count(), Callers = make_set(tostring(R.UserId), 5), OutsideMicrosoft = countif(isnotempty(IPAddress) and ISP !has "Microsoft"),
+      OutsideIsps = make_set_if(ISP, isnotempty(IPAddress) and ISP !has "Microsoft", 5), First = min(Timestamp), Last = max(Timestamp)
+      by Agent, ActionType

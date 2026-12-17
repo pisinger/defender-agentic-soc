@@ -1,0 +1,71 @@
+id: email_bec_rule_then_payment_mail
+title: Inbox rule or forwarding change followed by payment-themed or first-contact outbound mail
+description: Users who created or changed an inbox rule or mailbox forwarding and then, within hours_after hours, sent mail
+  with payment, invoice or bank-change wording, mail to first-contact external recipients, auto-forwarded mail, or deleted
+  items. This correlates the rule with the mail flow that follows (the business email compromise chain); the rule list itself
+  is in user_mailbox_rules_forwarding. A lead, not a verdict; confirm with the user's sign-ins before acting.
+scenarios:
+- email
+- hunting
+entity_types:
+- user
+- domain
+tables:
+- CloudAppEvents
+- EmailEvents
+default_hours: 168
+max_hours: 720
+params:
+  upns:
+    type: upn[]
+    required: false
+  hours_after:
+    type: int
+    required: false
+    default: 48
+    min: 1
+    max: 168
+kql: |-
+  let payTerms = dynamic(["invoice", "payment", "wire", "bank", "remittance", "iban", "swift", "account details", "overdue", "transfer",
+      "payroll", "direct deposit", "beneficiary", "rechnung", "zahlung", "überweisung", "bankverbindung", "facture", "virement", "factura", "pago"]);
+  let rules = CloudAppEvents
+      | where Timestamp between ({start} .. {end})
+      | where Application == "Microsoft Exchange Online"
+      | where ActionType in ("New-InboxRule", "Set-InboxRule", "UpdateInboxRules", "Set-Mailbox")
+      | extend Raw = tostring(RawEventData), Upn = tolower(tostring(RawEventData.UserId))
+      | where ActionType != "Set-Mailbox" or Raw has_any ("ForwardingSmtpAddress", "ForwardingAddress", "DeliverToMailboxAndForward")
+      | where array_length({upns}) == 0 or Upn in~ ({upns})
+      | summarize RuleTime = min(Timestamp), RuleOps = make_set(ActionType, 5), RuleParams = take_any(substring(tostring(RawEventData.Parameters), 0, 500)),
+          RuleIps = make_set(IPAddress, 3) by AccountObjectId, Upn;
+  let ruleUsers = rules | distinct AccountObjectId;
+  let mailAfter = EmailEvents
+      | where Timestamp between ({start} .. {end})
+      | where EmailDirection in ("Outbound", "Intra-org")
+      | where SenderObjectId in (ruleUsers)
+      | project Timestamp, SenderObjectId, NetworkMessageId, EmailDirection, RecipientDomain, Subject, IsFirstContact, ForwardingInformation
+      | join kind=inner (rules | project AccountObjectId, RuleTime) on $left.SenderObjectId == $right.AccountObjectId
+      | where Timestamp between (RuleTime .. (RuleTime + {hours_after} * 1h))
+      | extend PayWording = Subject has_any (payTerms), Forwarded = isnotempty(ForwardingInformation)
+      | summarize Sent = dcount(NetworkMessageId), PaymentMails = dcountif(NetworkMessageId, PayWording),
+          FirstContactExternal = dcountif(NetworkMessageId, IsFirstContact and EmailDirection == "Outbound"),
+          AutoForwarded = dcountif(NetworkMessageId, Forwarded), ExternalDomains = make_set_if(RecipientDomain, EmailDirection == "Outbound", 10),
+          PaymentSubjects = make_set_if(substring(Subject, 0, 120), PayWording, 5) by SenderObjectId;
+  let deletes = CloudAppEvents
+      | where Timestamp between ({start} .. {end})
+      | where Application == "Microsoft Exchange Online"
+      | where ActionType in ("SoftDelete", "HardDelete", "MoveToDeletedItems")
+      | where AccountObjectId in (ruleUsers)
+      | join kind=inner (rules | project AccountObjectId, RuleTime) on AccountObjectId
+      | where Timestamp between (RuleTime .. (RuleTime + {hours_after} * 1h))
+      | summarize Deletions = count(), DeleteOps = make_set(ActionType) by AccountObjectId;
+  rules
+  | join kind=leftouter mailAfter on $left.AccountObjectId == $right.SenderObjectId
+  | join kind=leftouter deletes on AccountObjectId
+  | extend PaymentMails = coalesce(PaymentMails, 0), FirstContactExternal = coalesce(FirstContactExternal, 0),
+      AutoForwarded = coalesce(AutoForwarded, 0), Deletions = coalesce(Deletions, 0), Sent = coalesce(Sent, 0)
+  | where PaymentMails > 0 or FirstContactExternal > 0 or AutoForwarded > 0 or Deletions > 0
+  | extend Score = iff(PaymentMails > 0, 3, 0) + iff(AutoForwarded > 0, 3, 0) + iff(FirstContactExternal > 0, 1, 0) + iff(Deletions > 0, 1, 0)
+  | project Upn, AccountObjectId, RuleTime, RuleOps, RuleParams, RuleIps, Sent, PaymentMails, PaymentSubjects, FirstContactExternal,
+      ExternalDomains, AutoForwarded, Deletions, DeleteOps, Score
+  | order by Score desc, RuleTime desc
+  | take 200

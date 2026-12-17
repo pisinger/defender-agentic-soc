@@ -1,0 +1,55 @@
+id: container_process_stats
+title: Process activity stats and rare processes per cluster
+description: 'Two sections: Stats (per cluster: process events, distinct pods and namespaces, process names, sample commands)
+  and Rare (the top_n least frequent cluster/namespace/process combinations). Raises a cluster score only through the rare-item
+  content (host introspection, kernel modules, nsenter, package installs), never through volume. (QTHREAT-STATS + rare follow-up)'
+scenarios:
+- container
+entity_types:
+- cloud
+tables:
+- CloudProcessEvents
+default_hours: 720
+max_hours: 720
+params:
+  clusters:
+    type: text[]
+    required: false
+  namespaces:
+    type: text[]
+    required: false
+  top_n:
+    type: int
+    required: false
+    default: 15
+    min: 1
+    max: 100
+kql: |-
+  let base = CloudProcessEvents
+  | where Timestamp between ({start} .. {end})
+  | extend ClusterName = case(
+      isnotempty(AzureResourceId), extract(@"(?i)/(?:managedClusters|connectedClusters)/([^/]+)", 1, AzureResourceId),
+      isnotempty(AwsResourceName), extract(@"[^/]+$", 0, AwsResourceName),
+      isnotempty(GcpFullResourceName), extract(@"[^/]+$", 0, GcpFullResourceName),
+      "unknown"),
+      Platform = case(
+      AzureResourceId has "/managedClusters/", "AKS",
+      AzureResourceId has "/connectedClusters/", "Arc",
+      isnotempty(AwsResourceName), "EKS",
+      isnotempty(GcpFullResourceName), "GKE",
+      "Unknown")
+  | where array_length({clusters}) == 0 or ClusterName in~ ({clusters})
+  | where array_length({namespaces}) == 0 or KubernetesNamespace in~ ({namespaces})
+  ;
+  let stats = base
+  | summarize ProcessEvents = count(), DistinctPods = dcount(KubernetesPodName), DistinctNamespaces = dcount(KubernetesNamespace),
+      TopProcesses = make_set(ProcessName, 10), TopCommands = make_set(ProcessCommandLine, 5) by ClusterName, Platform
+  | extend Section = "Stats";
+  let rare = base
+  | summarize EventCount = count() by ClusterName, Platform, KubernetesNamespace, ProcessName
+  | order by EventCount asc
+  | take {top_n}
+  | extend Section = "Rare";
+  union stats, rare
+  | project Section, ClusterName, Platform, ProcessEvents, DistinctPods, DistinctNamespaces, TopProcesses, TopCommands,
+      KubernetesNamespace, ProcessName, EventCount

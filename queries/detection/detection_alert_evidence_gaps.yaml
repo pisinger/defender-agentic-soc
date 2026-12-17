@@ -1,0 +1,49 @@
+id: detection_alert_evidence_gaps
+title: Detections with missing or thin alert evidence
+description: 'Per alert title (normalized) and detection source: alerts with no AlertEvidence rows, with only one entity
+  type, and without an impacted user, device, mailbox, cloud resource or AI agent, plus example alert IDs. Such alerts are
+  hard to correlate into incidents and for agents to investigate; for custom rules the fix is usually entity mapping. Only
+  rules with at least one gap are listed. Defender for Cloud sample alerts are excluded.'
+scenarios:
+- detection
+- hunting
+entity_types:
+- alert
+tables:
+- AlertInfo
+- AlertEvidence
+default_hours: 168
+max_hours: 720
+params:
+  min_alerts:
+    type: int
+    required: false
+    default: 1
+    min: 1
+    max: 100000
+kql: |-
+  let alerts = AlertInfo
+      | where Timestamp between ({start} .. {end})
+      | where Title !startswith "[SAMPLE ALERT]"
+      | summarize arg_min(Timestamp, Title, ServiceSource, DetectionSource) by AlertId
+      | extend Rule = replace_regex(replace_regex(Title, @"[^\s@]+@[^\s@]+", "<account>"), @"[0-9]+", "#");
+  let evidence = AlertEvidence
+      | where Timestamp between ({start} .. {end})
+      | join kind=leftsemi (alerts | project AlertId) on AlertId
+      | summarize EvidenceRows = count(), EntityTypes = make_set(EntityType, 20),
+          SubjectEntities = countif(EntityType in ("User", "Mailbox", "Machine", "CloudResource", "AIAgent", "KubernetesCluster",
+              "ServicePrincipal", "OAuthApplication", "CloudApplication")) by AlertId;
+  alerts
+  | join kind=leftouter evidence on AlertId
+  | extend EvidenceRows = coalesce(EvidenceRows, 0), TypeCount = coalesce(array_length(EntityTypes), 0), SubjectEntities = coalesce(SubjectEntities, 0)
+  | extend Gap = case(EvidenceRows == 0, "no evidence", TypeCount == 1, "one entity type", SubjectEntities == 0, "no user, device or resource", "")
+  | summarize Alerts = dcount(AlertId), NoEvidence = dcountif(AlertId, Gap == "no evidence"), OneEntityType = dcountif(AlertId, Gap == "one entity type"),
+      NoSubjectEntity = dcountif(AlertId, Gap == "no user, device or resource"), EntityTypesSeen = make_set(EntityTypes, 15),
+      ExampleGapAlertIds = make_set_if(AlertId, isnotempty(Gap), 3), ServiceSource = take_any(ServiceSource),
+      Titles = make_set(substring(Title, 0, 120), 2), Last = max(Timestamp) by Rule, DetectionSource
+  | where Alerts >= {min_alerts} and NoEvidence + OneEntityType + NoSubjectEntity > 0
+  | extend GapPct = round(100.0 * (NoEvidence + OneEntityType + NoSubjectEntity) / Alerts, 0)
+  | project Rule = substring(Rule, 0, 150), ServiceSource, DetectionSource, Alerts, GapPct, NoEvidence, OneEntityType, NoSubjectEntity,
+      EntityTypesSeen, ExampleGapAlertIds, Titles, Last
+  | order by GapPct desc, Alerts desc
+  | take 200

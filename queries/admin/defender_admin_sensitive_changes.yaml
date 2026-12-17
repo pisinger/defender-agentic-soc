@@ -1,0 +1,24 @@
+id: defender_admin_sensitive_changes
+title: High-impact Defender admin changes
+description: Finds high-impact changes to detection, suppression, Defender settings, indicators, roles, response controls,
+  email protection policies, and audit configuration. Incident lifecycle operations are excluded. Review event details and actor context; an operation name alone does not establish malicious intent.
+scenarios:
+- admin-audit
+entity_types: []
+tables:
+- CloudAppEvents
+default_hours: 168
+max_hours: 720
+params: {}
+kql: |-
+  CloudAppEvents
+  | where Timestamp between ({start} .. {end})
+  | extend R = parse_json(RawEventData), Workload = tostring(parse_json(RawEventData).Workload)
+  | where Workload in ("Microsoft365Defender", "MicrosoftDefenderForEndpoint", "MicrosoftDefenderExperts", "URBAC", "MicrosoftDefenderForIdentity", "MicrosoftSecurityForAI", "AzureActiveDirectory") or Application == "Microsoft Exchange Online"
+  | where ActionType !contains "Incident" and tostring(R.Operation) !contains "Incident"
+  | where ActionType matches regex @"(?i)(CustomDetection|SuppressionRule|Indicator|SetAdvancedFeatures|ChangeDataRetention|DownloadOffboardingPkg|Offboard|Role|Assignment|IsolateDevice|ReleaseFromIsolation|RunLiveResponse|LiveResponse|CollectInvestigationPackage|RunAntiVirusScan|RestrictAppExecution|RemoveAppRestrictions|StopAndQuarantineFile|DownloadFile|LogsCollection|RemediationAction|Sensor|SecurityForAI|PromptEvidence|member to role|member from role|eligible member|Set-AdminAuditLogConfig|AntiPhish|SafeLinks|SafeAttachment|MalwareFilter|TenantAllowBlockList|TransportRule)"
+  | extend ActorName = coalesce(AccountDisplayName, tostring(R.AppAccessContext.ClientAppName), AccountId, tostring(R.UserId), "(unknown)")
+  | extend ActorKind = case(ActorName startswith "API-App:" or ActorName startswith "Microsoft 365 Defender-" or ActorName =~ "system", "application", toint(R.UserType) in (2, 7), "admin", toint(R.UserType) in (5, 6), "application", toint(R.UserType) == 4, "system", toint(R.UserType) == 0, "user", "other")
+  | project Timestamp, Workload, Operation = ActionType, ActorName, ActorKind, AccountId, IPAddress, CountryCode, ReportId,
+      Details = substring(tostring(bag_remove_keys(R, dynamic(["CreationTime", "Id", "OrganizationId", "UserKey", "UserType", "Workload", "RecordType", "ClientIP", "UserId", "Operation", "ActorContextId", "AppAccessContext"]))), 0, 1500)
+  | order by Timestamp desc

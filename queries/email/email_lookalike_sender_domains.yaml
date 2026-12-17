@@ -1,0 +1,87 @@
+id: email_lookalike_sender_domains
+title: Inbound sender domains that look like the organization's own domains
+description: External sender domains (From and MAIL FROM) whose registrable name is one edit (substitution, insertion,
+  deletion, swap) away from, a homoglyph of (rn/m, vv/w, 0/o, 1/l/i), embeds, or reuses with another suffix the name of the
+  organization's own domains. Own domains come from the domains parameter or, if empty, from recipient domains of delivered
+  inbound mail. Sister domains and partners with similar names appear too, so read MatchType with delivery and authentication.
+scenarios:
+- email
+- hunting
+entity_types:
+- domain
+tables:
+- EmailEvents
+default_hours: 168
+max_hours: 720
+params:
+  domains:
+    type: domain[]
+    required: false
+  min_own_messages:
+    type: int
+    required: false
+    default: 3
+    min: 1
+    max: 1000
+kql: |-
+  let baseOf = (d: string) {{
+      case(d endswith ".onmicrosoft.com", tostring(split(d, ".")[0]),
+          array_length(split(d, ".")) >= 3 and tostring(split(d, ".")[-2]) in ("co", "com", "net", "org", "ac", "gov", "edu", "or", "ne", "gv"),
+          tostring(split(d, ".")[-3]),
+          tostring(split(d, ".")[-2]))
+  }};
+  let normOf = (s: string) {{ replace_string(replace_string(replace_string(translate("0135i", "olesl", s), "rn", "m"), "vv", "w"), "-", "") }};
+  let given = print Arr = {domains} | mv-expand D = Arr to typeof(string) | project D = tolower(D) | where isnotempty(D);
+  let mail = materialize(EmailEvents
+      | where Timestamp between ({start} .. {end})
+      | where EmailDirection == "Inbound"
+      | project Timestamp, NetworkMessageId, SenderFromAddress, SenderFromDomain, SenderMailFromDomain, RecipientEmailAddress, RecipientDomain,
+          DeliveryAction, Subject, AuthenticationDetails, Threat = coalesce(ThreatTypes, OriginalThreatTypes));
+  let derived = mail
+      | where DeliveryAction == "Delivered" and array_length({domains}) == 0
+      | summarize N = count() by D = tolower(RecipientDomain)
+      | where N >= {min_own_messages} and isnotempty(D)
+      | project D;
+  let own = union given, derived | distinct D;
+  let ownList = toscalar(own | summarize make_set(D, 200));
+  let ownBases = own
+      | extend OBase = baseOf(D)
+      | extend ONorm = normOf(OBase)
+      | where strlen(OBase) >= 4
+      | summarize OwnDomains = make_set(D, 20) by OBase, ONorm;
+  mail
+  | mv-expand SD = pack_array(tolower(SenderFromDomain), tolower(SenderMailFromDomain)) to typeof(string)
+  | where isnotempty(SD) and not(SD in (ownList))
+  | extend Auth = parse_json(AuthenticationDetails)
+  | summarize Messages = dcount(NetworkMessageId), Recipients = dcount(RecipientEmailAddress),
+      Delivered = dcountif(NetworkMessageId, DeliveryAction == "Delivered"),
+      DmarcFail = dcountif(NetworkMessageId, tostring(Auth.DMARC) =~ "fail"), Threats = make_set_if(Threat, isnotempty(Threat), 3),
+      Senders = make_set(SenderFromAddress, 5), SampleSubjects = make_set(substring(Subject, 0, 120), 3),
+      First = min(Timestamp), Last = max(Timestamp) by SD
+  | extend SBase = baseOf(SD)
+  | extend SNorm = normOf(SBase), L1 = strlen(SBase)
+  | where L1 >= 3
+  | extend K = 1
+  | join kind=inner (ownBases | extend K = 1, L2 = strlen(OBase)) on K
+  | mv-apply od = OwnDomains to typeof(string) on (summarize OwnSub = countif(SD endswith strcat(".", od)))
+  | where OwnSub == 0
+  | extend EditCandidate = SBase != OBase and abs(L1 - L2) <= 1 and L2 >= 5
+  | mv-apply i = range(0, iff(EditCandidate, max_of(L1, L2) - 1, 0), 1) to typeof(int) on (
+      summarize Edit1 = countif(EditCandidate and (
+          (L1 == L2 and strcat(substring(SBase, 0, i), substring(SBase, i + 1)) == strcat(substring(OBase, 0, i), substring(OBase, i + 1)))
+          or (L1 == L2 + 1 and strcat(substring(SBase, 0, i), substring(SBase, i + 1)) == OBase)
+          or (L2 == L1 + 1 and strcat(substring(OBase, 0, i), substring(OBase, i + 1)) == SBase)
+          or (L1 == L2 and i < L1 - 1 and strcat(substring(SBase, 0, i), substring(SBase, i + 1, 1), substring(SBase, i, 1), substring(SBase, i + 2)) == OBase))))
+  | extend MatchType = case(
+      SBase != OBase and SNorm == ONorm, "Homoglyph",
+      Edit1 > 0, "OneEdit",
+      SBase != OBase and L2 >= 5 and SBase contains OBase, "EmbedsOwnName",
+      SBase == OBase, "SameNameOtherSuffix",
+      "")
+  | where isnotempty(MatchType)
+  | extend Score = case(MatchType in ("Homoglyph", "OneEdit"), 3, MatchType == "EmbedsOwnName", 2, 1)
+      + iff(Delivered > 0, 1, 0) + iff(DmarcFail > 0 or array_length(Threats) > 0, 1, 0)
+  | project SenderDomain = SD, MatchType, OwnName = OBase, OwnDomains = tostring(OwnDomains), Messages, Recipients, Delivered, DmarcFail,
+      Threats, Senders, SampleSubjects, First, Last, Score
+  | order by Score desc, Recipients desc
+  | take 200

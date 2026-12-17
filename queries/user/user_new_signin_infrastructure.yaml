@@ -1,0 +1,37 @@
+id: user_new_signin_infrastructure
+title: Sign-in infrastructure new against the baseline
+description: IPs, countries and user agents of the accounts in the window that were not seen in the preceding baseline (default
+  14 days before the window start).
+scenarios:
+- user
+- incident
+entity_types:
+- user
+tables:
+- EntraIdSignInEvents
+default_hours: 168
+max_hours: 720
+params:
+  upns:
+    type: upn[]
+    required: true
+  baseline_days:
+    type: int
+    required: false
+    default: 14
+    min: 1
+    max: 23
+kql: |-
+  let baseline = EntraIdSignInEvents
+      | where Timestamp between (({start} - {baseline_days} * 1d) .. {start})
+      | where AccountUpn in~ ({upns})
+      | summarize KnownIps = make_set(IPAddress, 500), KnownCountries = make_set(Country, 50), KnownAgents = make_set(UserAgent, 200) by AccountUpn;
+  EntraIdSignInEvents
+  | where Timestamp between ({start} .. {end})
+  | where AccountUpn in~ ({upns})
+  | join kind=leftouter baseline on AccountUpn
+  | extend NewIp = not(set_has_element(KnownIps, IPAddress)), NewCountry = not(set_has_element(KnownCountries, Country)), NewAgent = not(set_has_element(KnownAgents, UserAgent))
+  | where NewIp or NewCountry or NewAgent
+  | summarize SignIns = count(), Failures = countif(ErrorCode != 0), FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+      by AccountUpn, IPAddress, Country, UserAgent, NewIp, NewCountry, NewAgent
+  | top 50 by SignIns

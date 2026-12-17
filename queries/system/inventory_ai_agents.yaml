@@ -1,0 +1,32 @@
+id: inventory_ai_agents
+title: AI agents per platform, status and capability
+description: 'Latest AgentsInfo record per agent in the window (deleted agents excluded), counted per platform, published and lifecycle status, with
+  how many agents declare MCP servers, connected agents, tools or triggers and how many carry risk indicators. Shows the
+  AI-agent attack surface for the AI-agent hunters. Counts only, no agent names.'
+scenarios:
+- inventory
+- agent
+- hunting
+entity_types:
+- agent
+tables:
+- AgentsInfo
+default_hours: 720
+max_hours: 720
+footprint: ai_agent
+params: {}
+kql: |-
+  AgentsInfo
+  | where Timestamp between ({start} .. {end})
+  | summarize arg_max(Timestamp, Platform, PublishedStatus, LifecycleStatus, McpServers, ConnectedAgents, DeclaredTools, Triggers, RiskIndicators) by AgentId
+  | where LifecycleStatus !~ "Deleted"
+  | extend HasMcp = array_length(todynamic(McpServers)) > 0, HasConnected = array_length(todynamic(ConnectedAgents)) > 0,
+      HasTools = array_length(todynamic(DeclaredTools)) > 0, HasTriggers = array_length(todynamic(Triggers)) > 0,
+      HasRisk = isnotempty(RiskIndicators) and tostring(RiskIndicators) !in ("[]", "{{}}", "null")
+  | summarize Devices = dcount(AgentId), Mcp = countif(HasMcp), Connected = countif(HasConnected), Tools = countif(HasTools),
+      Triggers = countif(HasTriggers), Risk = countif(HasRisk)
+      by Platform = iff(isempty(Platform), "unknown", Platform), PublishedStatus, LifecycleStatus
+  | project Category = "ai_agent", Name = Platform, Version = strcat(PublishedStatus, iff(isempty(LifecycleStatus), "", strcat(" / ", LifecycleStatus))),
+      DeviceType = "agent", Devices,
+      Detail = strcat("with MCP servers ", Mcp, ", connected agents ", Connected, ", tools ", Tools, ", triggers ", Triggers, ", risk indicators ", Risk)
+  | top 200 by Devices desc

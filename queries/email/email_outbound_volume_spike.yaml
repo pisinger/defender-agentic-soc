@@ -1,0 +1,69 @@
+id: email_outbound_volume_spike
+title: Internal mailboxes suddenly sending to many external recipients
+description: Internal senders whose busiest day in the window reached at least min_recipients distinct external recipients and
+  at least ratio times their daily average over the preceding baseline_days, with first-contact share, blocked outbound mail
+  and sample subjects. A compromised mailbox used for outbound phishing or spam is the target; newsletters, campaigns and
+  shared mailboxes also spike, so read subjects and blocked counts.
+scenarios:
+- email
+- hunting
+entity_types:
+- user
+tables:
+- EmailEvents
+default_hours: 24
+max_hours: 168
+params:
+  upns:
+    type: upn[]
+    required: false
+  baseline_days:
+    type: int
+    required: false
+    default: 14
+    min: 1
+    max: 23
+  min_recipients:
+    type: int
+    required: false
+    default: 20
+    min: 2
+    max: 5000
+  ratio:
+    type: int
+    required: false
+    default: 5
+    min: 2
+    max: 100
+kql: |-
+  let outbound = materialize(EmailEvents
+      | where Timestamp between (({start} - {baseline_days} * 1d) .. {end})
+      | where EmailDirection == "Outbound"
+      | where array_length({upns}) == 0 or SenderFromAddress in~ ({upns})
+      | project Timestamp, Sender = tolower(SenderFromAddress), RecipientEmailAddress, RecipientDomain, NetworkMessageId, DeliveryAction,
+          IsFirstContact, Subject, Threat = coalesce(ThreatTypes, OriginalThreatTypes));
+  let base = outbound
+      | where Timestamp < {start}
+      | summarize Daily = dcount(RecipientEmailAddress) by Sender, Day = bin(Timestamp, 1d)
+      | summarize BaselineDays = count(), BaselineDailyAvg = round(todouble(sum(Daily)) / {baseline_days}, 1) by Sender;
+  outbound
+  | where Timestamp >= {start}
+  | summarize DayRecipients = dcount(RecipientEmailAddress) by Sender, Day = bin(Timestamp, 1d)
+  | summarize arg_max(DayRecipients, Day) by Sender
+  | project Sender, PeakDayRecipients = DayRecipients, PeakDay = Day
+  | where PeakDayRecipients >= {min_recipients}
+  | join kind=leftouter base on Sender
+  | extend BaselineDailyAvg = coalesce(BaselineDailyAvg, 0.0), BaselineDays = coalesce(BaselineDays, 0)
+  | where PeakDayRecipients >= {ratio} * max_of(BaselineDailyAvg, 1.0)
+  | join kind=inner (outbound
+      | where Timestamp >= {start}
+      | summarize Messages = dcount(NetworkMessageId), Recipients = dcount(RecipientEmailAddress), RecipientDomains = dcount(RecipientDomain),
+          FirstContact = dcountif(RecipientEmailAddress, IsFirstContact), Blocked = dcountif(NetworkMessageId, DeliveryAction == "Blocked"),
+          Threats = make_set_if(Threat, isnotempty(Threat), 3), SampleSubjects = make_set(substring(Subject, 0, 120), 5),
+          First = min(Timestamp), Last = max(Timestamp) by Sender) on Sender
+  | project-away Sender1, Sender2
+  | extend Ratio = round(PeakDayRecipients / max_of(BaselineDailyAvg, 1.0), 1)
+  | extend Score = iff(Blocked > 0, 2, 0) + iff(array_length(Threats) > 0, 2, 0) + iff(BaselineDays == 0, 1, 0)
+      + iff(FirstContact * 2 > Recipients, 1, 0)
+  | order by Score desc, Ratio desc
+  | take 200

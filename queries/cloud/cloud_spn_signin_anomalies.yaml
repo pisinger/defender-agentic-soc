@@ -1,0 +1,65 @@
+id: cloud_spn_signin_anomalies
+title: Service principal sign-ins from new IPs or countries and credential failures
+description: 'Service principal sign-ins (EntraIdSpnSignInEvents) per application in the window compared with the preceding
+  baseline_days: successful sign-ins from IPs and countries not seen for that application, and failed sign-ins with credential
+  errors (invalid or expired secret, bad certificate or client assertion, no matching federated credential, disabled or unknown
+  app, Conditional Access block). NewApp = no sign-ins in the baseline. Managed identities are excluded unless include_managed_identities
+  is 1. A new IP for a workload that moved is expected; a new IP plus credential failures, or a dormant app that starts signing
+  in, is the lead. Optional app_ids scope (application or service principal IDs).'
+scenarios:
+- cloud
+- hunting
+entity_types:
+- app
+- ip
+tables:
+- EntraIdSpnSignInEvents
+default_hours: 24
+max_hours: 168
+params:
+  app_ids:
+    type: guid[]
+    required: false
+  baseline_days:
+    type: int
+    required: false
+    default: 14
+    min: 1
+    max: 23
+  include_managed_identities:
+    type: int
+    required: false
+    default: 0
+    min: 0
+    max: 1
+kql: |-
+  let CredErrors = dynamic([7000215, 7000222, 700027, 700024, 7000112, 700016, 700213, 700211, 53003, 7000218, 700025]);
+  let Events = materialize(EntraIdSpnSignInEvents
+      | where Timestamp between (({start} - {baseline_days} * 1d) .. {end})
+      | where {include_managed_identities} == 1 or IsManagedIdentity != true
+      | where array_length({app_ids}) == 0 or ApplicationId in~ ({app_ids}) or ServicePrincipalId in~ ({app_ids})
+      | project Timestamp, Application, ApplicationId, ServicePrincipalId, IsManagedIdentity, ErrorCode, IPAddress, Country, ResourceDisplayName);
+  let Base = Events
+      | where Timestamp < {start} and ErrorCode == 0
+      | summarize KnownIPs = make_set(IPAddress, 2000), KnownCountries = make_set(Country, 200), BaselineSignIns = count() by ApplicationId;
+  Events
+  | where Timestamp >= {start}
+  | join kind=leftouter Base on ApplicationId
+  | extend HasBaseline = isnotnull(BaselineSignIns)
+  | extend NewIP = isnotempty(IPAddress) and (not(HasBaseline) or not(set_has_element(KnownIPs, IPAddress))),
+      NewCountry = isnotempty(Country) and (not(HasBaseline) or not(set_has_element(KnownCountries, Country))),
+      CredError = ErrorCode in (CredErrors)
+  | summarize SignIns = countif(ErrorCode == 0), Failures = countif(ErrorCode != 0), CredentialFailures = countif(CredError),
+      ErrorCodes = make_set_if(ErrorCode, ErrorCode != 0, 10), NewIPSuccesses = countif(NewIP and ErrorCode == 0),
+      NewIPs = make_set_if(IPAddress, NewIP, 10), NewCountries = make_set_if(Country, NewCountry, 10), Countries = make_set(Country, 10),
+      IPs = dcount(IPAddress), Resources = make_set(ResourceDisplayName, 8), First = min(Timestamp), Last = max(Timestamp),
+      HasBaseline = take_any(HasBaseline), BaselineSignIns = take_any(BaselineSignIns)
+      by Application, ApplicationId, IsManagedIdentity
+  | where NewIPSuccesses > 0 or array_length(NewCountries) > 0 or CredentialFailures > 0
+  | extend NewApp = not(HasBaseline)
+  | extend Rank = iff(CredentialFailures > 0 and NewIPSuccesses > 0, 4, 0) + iff(array_length(NewCountries) > 0 and HasBaseline, 3, 0)
+      + iff(NewApp and SignIns > 0, 1, 0) + iff(CredentialFailures > 0, 1, 0) + iff(NewIPSuccesses > 0, 1, 0)
+  | sort by Rank desc, CredentialFailures desc, NewIPSuccesses desc
+  | take 200
+  | project Application, ApplicationId, IsManagedIdentity, NewApp, SignIns, NewIPSuccesses, NewIPs, NewCountries, Countries, IPs, Failures,
+      CredentialFailures, ErrorCodes, Resources, BaselineSignIns, First, Last

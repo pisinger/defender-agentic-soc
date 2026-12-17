@@ -1,0 +1,71 @@
+id: exposure_critical_devices_with_alerts
+title: Critical or high-exposure devices with active alerts
+description: Devices that are critical in the Exposure Graph or have a High Defender exposure level and also have medium or
+  high severity alerts in the window, ranked by alert severity, exploitable CVEs, internet exposure and criticality. Use it
+  to decide which device incidents to work first.
+scenarios:
+- exposure
+- hunting
+- device
+entity_types:
+- device
+- alert
+tables:
+- ExposureGraphNodes
+- DeviceInfo
+- AlertEvidence
+- AlertInfo
+- DeviceTvmSoftwareVulnerabilities
+- DeviceTvmSoftwareVulnerabilitiesKB
+default_hours: 168
+max_hours: 720
+params:
+  devices:
+    type: device[]
+    required: false
+  max_criticality:
+    type: int
+    required: false
+    default: 1
+    min: 0
+    max: 3
+  top:
+    type: int
+    required: false
+    default: 50
+    min: 1
+    max: 200
+kql: |-
+  let MaxCrit = {max_criticality};
+  let GraphCrit = ExposureGraphNodes
+      | where NodeLabel in ("device", "microsoft.compute/virtualmachines")
+      | extend CritLevel = toint(NodeProperties.rawData.criticalityLevel.criticalityLevel),
+          Rules = tostring(NodeProperties.rawData.criticalityLevel.ruleNames)
+      | where CritLevel <= MaxCrit
+      | summarize CritLevel = min(CritLevel), CritRules = take_any(Rules) by DeviceKey = tolower(tostring(split(NodeName, ".")[0]));
+  let Devices = DeviceInfo
+      | where Timestamp between ({start} .. {end})
+      | summarize arg_max(Timestamp, DeviceName, ExposureLevel, IsInternetFacing, PublicIP, OSPlatform, DeviceType) by DeviceId
+      | extend DeviceKey = tolower(tostring(split(DeviceName, ".")[0]))
+      | where array_length({devices}) == 0 or DeviceName in~ ({devices}) or DeviceKey in~ ({devices})
+      | join kind=leftouter GraphCrit on DeviceKey
+      | where isnotnull(CritLevel) or ExposureLevel == "High";
+  let Alerts = AlertEvidence
+      | where Timestamp between ({start} .. {end})
+      | where isnotempty(DeviceId) and DeviceId in ((Devices | project DeviceId))
+      | join kind=inner (AlertInfo | where Timestamp between ({start} .. {end}) | project AlertId, Severity, Title, Category) on AlertId
+      | where Severity in ("High", "Medium")
+      | summarize Alerts = dcount(AlertId), HighAlerts = dcountif(AlertId, Severity == "High"), Categories = make_set(Category, 5),
+          AlertTitles = make_set(Title, 5), LastAlert = max(Timestamp) by DeviceId;
+  let Exploitable = DeviceTvmSoftwareVulnerabilities
+      | where DeviceId in ((Alerts | project DeviceId))
+      | join kind=inner (DeviceTvmSoftwareVulnerabilitiesKB | where IsExploitAvailable == 1 | project CveId, CvssScore) on CveId
+      | summarize ExploitableCves = dcount(CveId), MaxCvss = max(CvssScore) by DeviceId;
+  Devices
+  | join kind=inner Alerts on DeviceId
+  | join kind=leftouter Exploitable on DeviceId
+  | extend PriorityScore = min_of(HighAlerts * 30, 90) + min_of(Alerts * 5, 30) + min_of(coalesce(ExploitableCves, 0) * 2, 40)
+      + iff(IsInternetFacing == true, 30, 0) + iff(ExposureLevel == "High", 20, 0) + (3 - min_of(coalesce(CritLevel, 3), 3)) * 15
+  | project DeviceName = tostring(split(DeviceName, ".")[0]), PriorityScore, CritLevel, CritRules = substring(CritRules, 0, 200), ExposureLevel,
+      IsInternetFacing, PublicIP, OSPlatform, DeviceType, Alerts, HighAlerts, Categories, AlertTitles, LastAlert, ExploitableCves, MaxCvss, DeviceId
+  | top {top} by PriorityScore desc

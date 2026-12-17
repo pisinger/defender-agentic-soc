@@ -1,0 +1,44 @@
+id: device_persistence
+title: Persistence on devices
+description: Run/RunOnce, services, IFEO and Winlogon registry writes, scheduled task and service creation, and schtasks /
+  sc create command lines on the devices. Returns the top 40 groups plus TotalGroups and QueryTruncated fields to expose omitted groups.
+scenarios:
+- device
+- incident
+entity_types:
+- device
+tables:
+- DeviceRegistryEvents
+- DeviceEvents
+- DeviceProcessEvents
+default_hours: 72
+max_hours: 336
+params:
+  device_names:
+    type: device[]
+    required: true
+kql: |-
+  let persistence_groups = materialize(
+      union
+      (DeviceRegistryEvents
+      | where Timestamp >= {start} and Timestamp < {end}
+      | where DeviceName has_any ({device_names})
+      | where ActionType in ("RegistryValueSet", "RegistryKeyCreated")
+      | where RegistryKey has_any ("\\CurrentVersion\\Run", "\\Image File Execution Options\\", "\\Winlogon", "\\Services\\")
+      | project Timestamp, DeviceName, Source = "registry", Detail = strcat(RegistryKey, " = ", RegistryValueData), Actor = InitiatingProcessFileName),
+      (DeviceEvents
+      | where Timestamp >= {start} and Timestamp < {end}
+      | where DeviceName has_any ({device_names})
+      | where ActionType in ("ScheduledTaskCreated", "ServiceInstalled")
+      | project Timestamp, DeviceName, Source = ActionType, Detail = tostring(AdditionalFields), Actor = InitiatingProcessFileName),
+      (DeviceProcessEvents
+      | where Timestamp >= {start} and Timestamp < {end}
+      | where DeviceName has_any ({device_names})
+      | where (FileName =~ "schtasks.exe" and ProcessCommandLine has "/create") or (FileName =~ "sc.exe" and ProcessCommandLine has "create")
+      | project Timestamp, DeviceName, Source = "command", Detail = ProcessCommandLine, Actor = InitiatingProcessFileName)
+      | summarize Events = count(), First = min(Timestamp), Last = max(Timestamp), Actors = make_set(Actor, 5) by DeviceName, Source, Detail = substring(Detail, 0, 300)
+  );
+  let total_groups = toscalar(persistence_groups | summarize count());
+  persistence_groups
+  | top 40 by Last
+  | extend TotalGroups = total_groups, QueryTruncated = total_groups > 40

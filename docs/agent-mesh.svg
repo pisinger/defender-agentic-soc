@@ -1,0 +1,194 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2000" height="1240" viewBox="0 0 2000 1240" role="img" aria-labelledby="mesh-title mesh-desc">
+<title id="mesh-title">Agent mesh: who starts and who calls which agent</title>
+<desc id="mesh-desc">Two A2A orchestrators delegate to specialists: the incident orchestrator, which also investigates the incident itself, to seven investigators, the hunting orchestrator to seven hunters, including the secret-access hunter. The Jobs Function starts orchestrators, follow-up hunts and scheduled agents. The incident dispatcher keeps its queue in Azure Storage and its run ledger in PostgreSQL. ps-hunter-general is a standalone, open-ended hunter driven by tenant anomalies: no orchestrator calls it; a Jobs timer starts it nightly at 02:00 UTC. ps-hunter-campaign runs temporary, topic-scoped hunts from one recurring Foundry cron routine per campaign, with campaign query memory in PostgreSQL. Every hunter may queue one follow-up per run; when the follow-up queue has an open item, the Jobs app starts that same hunter directly, never the hunting orchestrator. Hunt alerts flow back into Defender XDR incidents. All agents share one Defender MCP and PostgreSQL state.</desc>
+<defs>
+<marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#3d607c" /></marker>
+<marker id="arrows" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M10 0L0 5L10 10Z" fill="#3d607c" /></marker>
+<marker id="orange" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#c0761a" /></marker>
+<marker id="oranges" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M10 0L0 5L10 10Z" fill="#c0761a" /></marker>
+<marker id="teal" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#2f8f83" /></marker>
+<marker id="teals" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M10 0L0 5L10 10Z" fill="#2f8f83" /></marker>
+<marker id="purple" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#7a6aa8" /></marker>
+<marker id="purples" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M10 0L0 5L10 10Z" fill="#7a6aa8" /></marker>
+<marker id="red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#b03a3a" /></marker>
+<marker id="reds" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M10 0L0 5L10 10Z" fill="#b03a3a" /></marker>
+</defs>
+<rect x="0.0" y="0.0" width="2000" height="1240" rx="0" fill="#ffffff" stroke="none" stroke-width="1.5" />
+<text x="40.0" y="52.0" font-size="28" fill="#172b3d" font-weight="650" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif">Agent mesh: who starts and who calls which agent</text>
+<text x="40.0" y="84.0" font-size="15.5" fill="#53697b" font-weight="400" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif">Two A2A orchestrators delegate to specialists. The Jobs Function starts orchestrators, follow-up hunts and scheduled agents. Hunt alerts return to Defender XDR and can become incidents.</text>
+<rect x="25.0" y="300.0" width="830" height="560" rx="6" fill="#f6f9fc" stroke="#8498a5" stroke-width="1.5" stroke-dasharray="7 5" />
+<text x="43.0" y="326.0" font-size="14" fill="#416780" font-weight="650" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif">INCIDENT RESPONSE · A2A</text>
+<text x="837.0" y="326.0" font-size="11.5" fill="#53697b" font-weight="400" text-anchor="end" font-style="italic" font-family="DejaVu Sans,Arial,sans-serif">only the orchestrator writes; specialists read only</text>
+<rect x="875.0" y="300.0" width="800" height="560" rx="6" fill="#f4faf8" stroke="#6b9aa1" stroke-width="1.5" stroke-dasharray="7 5" />
+<text x="893.0" y="326.0" font-size="14" fill="#416780" font-weight="650" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif">PROACTIVE HUNTING · A2A</text>
+<text x="1657.0" y="326.0" font-size="11.5" fill="#53697b" font-weight="400" text-anchor="end" font-style="italic" font-family="DejaVu Sans,Arial,sans-serif">every hunter may create hunt alerts and queue one follow-up</text>
+<rect x="25.0" y="883.0" width="1940" height="118" rx="6" fill="#fdfbf7" stroke="#b39a73" stroke-width="1.5" stroke-dasharray="7 5" />
+<text x="45.0" y="907.0" font-size="14" fill="#7b6440" font-weight="650" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif">STANDALONE AGENTS · Jobs timers (UTC), Foundry routines or on demand</text>
+<polyline points="465.4,539.0 547.6,422.3" fill="none" stroke="#3d607c" stroke-width="2" marker-end="url(#arrow)" />
+<polyline points="563.0,555.8 623.5,546.4" fill="none" stroke="#3d607c" stroke-width="2" marker-end="url(#arrow)" />
+<polyline points="506.1,611.0 615.8,670.8" fill="none" stroke="#3d607c" stroke-width="2" marker-end="url(#arrow)" />
+<polyline points="440.0,611.0 440.0,748.0" fill="none" stroke="#3d607c" stroke-width="2" marker-end="url(#arrow)" />
+<polyline points="317.0,592.0 256.5,622.0" fill="none" stroke="#3d607c" stroke-width="2" marker-end="url(#arrow)" />
+<polyline points="317.0,560.0 256.5,500.0" fill="none" stroke="#3d607c" stroke-width="2" marker-end="url(#arrow)" />
+<polyline points="414.6,539.0 332.4,422.3" fill="none" stroke="#3d607c" stroke-width="2" marker-end="url(#arrow)" />
+<polyline points="1303.9,539.0 1391.8,429.5" fill="none" stroke="#3d607c" stroke-width="2" marker-end="url(#arrow)" />
+<polyline points="1398.0,575.0 1451.0,575.0" fill="none" stroke="#3d607c" stroke-width="2" marker-end="url(#arrow)" />
+<polyline points="1325.0,611.0 1470.0,720.5" fill="none" stroke="#3d607c" stroke-width="2" marker-end="url(#arrow)" />
+<polyline points="1225.0,611.0 1080.0,720.5" fill="none" stroke="#3d607c" stroke-width="2" marker-end="url(#arrow)" />
+<polyline points="1275.0,611.0 1275.0,720.5" fill="none" stroke="#3d607c" stroke-width="2" marker-end="url(#arrow)" />
+<polyline points="1152.0,575.0 1099.0,575.0" fill="none" stroke="#3d607c" stroke-width="2" marker-end="url(#arrow)" />
+<polyline points="1246.1,539.0 1158.2,429.5" fill="none" stroke="#3d607c" stroke-width="2" marker-end="url(#arrow)" />
+<polyline points="742.0,165.0 601.0,165.0" fill="none" stroke="#c0761a" stroke-width="2" marker-end="url(#orange)" />
+<text x="650.0" y="155.0" font-size="11.5" fill="#c0761a" font-weight="400" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">reads incidents</text>
+<polyline points="440.0,204.0 440.0,536.0" fill="none" stroke="#c0761a" stroke-width="2" marker-end="url(#orange)" />
+<polyline points="1275.0,194.0 1275.0,536.0" fill="none" stroke="#c0761a" stroke-width="2" marker-end="url(#orange)" />
+<polyline points="1915.0,204.0 1915.0,540.0" fill="none" stroke="#c0761a" stroke-width="2" marker-end="url(#orange)" />
+<text x="1908.0" y="250.0" font-size="11.5" fill="#c0761a" font-weight="400" text-anchor="end" font-family="DejaVu Sans,Arial,sans-serif">its own follow-ups</text>
+<text x="1908.0" y="265.0" font-size="11.5" fill="#c0761a" font-weight="400" text-anchor="end" font-family="DejaVu Sans,Arial,sans-serif">+ fallback for</text>
+<text x="1908.0" y="280.0" font-size="11.5" fill="#c0761a" font-weight="400" text-anchor="end" font-family="DejaVu Sans,Arial,sans-serif">unknown hunters</text>
+<polyline points="1732.0,150.0 1692.0,150.0 1692.0,360.0 1681.0,360.0" fill="none" stroke="#c0761a" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#orange)" />
+<text x="1667.0" y="343.0" font-size="11.5" fill="#c0761a" font-weight="650" text-anchor="end" font-family="DejaVu Sans,Arial,sans-serif">open follow-up: Jobs starts that hunter</text>
+<text x="1667.0" y="358.0" font-size="11.5" fill="#c0761a" font-weight="400" text-anchor="end" font-family="DejaVu Sans,Arial,sans-serif">directly, never via the orchestrator (max 4/day)</text>
+<polyline points="1675.0,430.0 1712.0,430.0 1712.0,180.0 1729.0,180.0" fill="none" stroke="#2f8f83" stroke-width="2" stroke-dasharray="3 4" marker-end="url(#teal)" />
+<polyline points="1775.0,546.0 1775.0,206.0" fill="none" stroke="#2f8f83" stroke-width="2" stroke-dasharray="3 4" marker-end="url(#teal)" />
+<text x="1781.0" y="330.0" font-size="11.5" fill="#2f8f83" font-weight="400" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif">queue_hunt_followup</text>
+<text x="1781.0" y="345.0" font-size="11.5" fill="#2f8f83" font-weight="400" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif">any hunter, 1 per run</text>
+<polyline points="920.0,300.0 920.0,197.0" fill="none" stroke="#b03a3a" stroke-width="2" marker-end="url(#red)" />
+<text x="928.0" y="240.0" font-size="11.5" fill="#b03a3a" font-weight="650" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif">create_hunt_alert</text>
+<text x="928.0" y="256.0" font-size="11.5" fill="#b03a3a" font-weight="400" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif">guarded: alert gate, per-run cap, 24 h dedup</text>
+<text x="928.0" y="272.0" font-size="11.5" fill="#b03a3a" font-weight="400" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif">Defender correlates alerts into incidents</text>
+<polyline points="780.0,300.0 780.0,235.0 810.0,235.0 810.0,197.0" fill="none" stroke="#b03a3a" stroke-width="2" marker-end="url(#red)" />
+<text x="772.0" y="232.0" font-size="11.5" fill="#b03a3a" font-weight="650" text-anchor="end" font-family="DejaVu Sans,Arial,sans-serif">incident write-back</text>
+<text x="772.0" y="248.0" font-size="11.5" fill="#b03a3a" font-weight="400" text-anchor="end" font-family="DejaVu Sans,Arial,sans-serif">comment, add-only tags, escalation,</text>
+<text x="772.0" y="264.0" font-size="11.5" fill="#b03a3a" font-weight="400" text-anchor="end" font-family="DejaVu Sans,Arial,sans-serif">case tasks (feature switch)</text>
+<text x="43.0" y="848.0" font-size="11.5" fill="#53697b" font-weight="400" text-anchor="start" font-style="italic" font-family="DejaVu Sans,Arial,sans-serif">specialists list handoff suggestions; the orchestrator decides on up to 2 follow-on calls</text>
+<polyline points="1965.0,575.0 1985.0,575.0 1985.0,120.0 900.0,120.0 900.0,133.0" fill="none" stroke="#b03a3a" stroke-width="2" marker-end="url(#red)" />
+<text x="1500.0" y="114.0" font-size="11.5" fill="#b03a3a" font-weight="400" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">create_hunt_alert (ps-hunter-general)</text>
+<rect x="25.0" y="1060.0" width="1940" height="96" rx="6" fill="#eef6f4" stroke="#2f8f83" stroke-width="1.5" />
+<text x="60.0" y="1088.0" font-size="14" fill="#1f6158" font-weight="650" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif">SHARED DEFENDER MCP (Azure Functions) + POSTGRESQL STATE · used by every agent, read-only to Defender except guarded writes</text>
+<text x="60.0" y="1112.0" font-size="13" fill="#172b3d" font-weight="400" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif">Investigation memory · entity history · long-term memory · hunt history and follow-up queue · closed-incident verdicts · tenant footprint and exposure_priority ranking</text>
+<text x="60.0" y="1134.0" font-size="13" fill="#172b3d" font-weight="400" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif">CVE snapshots: top-100 Server and Workstation cohorts are shared with hunters through get_exploitable_cve_devices; exposure_priority and hunt history also steer hypotheses.</text><text x="60.0" y="1156.0" font-size="13" fill="#172b3d" font-weight="400" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif">Indirect hand-off: exposure_priority and hunt history steer the hunting orchestrator, most hunters and ps-detection-engineer; entity history links incident verdicts and hunt findings.</text>
+<polyline points="590.0,866.0 590.0,1054.0" fill="none" stroke="#2f8f83" stroke-width="2" stroke-dasharray="3 4" marker-start="url(#teals)" marker-end="url(#teal)" />
+<polyline points="1130.0,866.0 1130.0,1054.0" fill="none" stroke="#2f8f83" stroke-width="2" stroke-dasharray="3 4" marker-start="url(#teals)" marker-end="url(#teal)" />
+<text x="598.0" y="1036.0" font-size="11.5" fill="#2f8f83" font-weight="400" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif">investigation memory, entity history</text>
+<text x="1138.0" y="1036.0" font-size="11.5" fill="#2f8f83" font-weight="400" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif">exposure_priority, hunt history, follow-ups</text>
+<rect x="320.0" y="542.0" width="240" height="66" rx="6" fill="#e3eef6" stroke="#3d607c" stroke-width="2.2" />
+<text x="440.0" y="571.0" font-size="15" fill="#172b3d" font-weight="650" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">ps-incident-orchestrator</text>
+<text x="440.0" y="590.0" font-size="11.5" fill="#53697b" font-weight="400" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">own triage, routes, merges</text>
+<rect x="1155.0" y="542.0" width="240" height="66" rx="6" fill="#e3eef6" stroke="#3d607c" stroke-width="2.2" />
+<text x="1275.0" y="571.0" font-size="15" fill="#172b3d" font-weight="650" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">ps-hunting-orchestrator</text>
+<text x="1275.0" y="590.0" font-size="11.5" fill="#53697b" font-weight="400" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">picks up to 2 specialists</text>
+<rect x="1735.0" y="546.0" width="230" height="58" rx="6" fill="#fbf8f2" stroke="#b39a73" stroke-width="1.5" />
+<text x="1850.0" y="571.0" font-size="13.5" fill="#172b3d" font-weight="650" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">ps-hunter-general</text>
+<text x="1850.0" y="590.0" font-size="11.5" fill="#53697b" font-weight="400" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">open-ended tenant hunt · nightly</text>
+<rect x="1784.4" y="602.0" width="131.2" height="19" rx="9" fill="#f3f0fa" stroke="#7a6aa8" stroke-width="1" />
+<text x="1850.0" y="616.0" font-size="10.5" fill="#4b3d7a" font-weight="400" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">+ KQL Search MCP</text>
+<rect x="745.0" y="139.0" width="230" height="52" rx="6" fill="#e3eef6" stroke="#3d607c" stroke-width="2.2" />
+<text x="860.0" y="161.0" font-size="15" fill="#172b3d" font-weight="650" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">Defender XDR</text>
+<text x="860.0" y="180.0" font-size="11.5" fill="#53697b" font-weight="400" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">incidents and alerts</text>
+<rect x="285.0" y="132.0" width="310" height="68" rx="6" fill="#fff4e5" stroke="#c0761a" stroke-width="1.5" />
+<text x="440.0" y="152.0" font-size="13.5" fill="#172b3d" font-weight="650" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">Incident dispatcher (Jobs)</text>
+<text x="440.0" y="170.0" font-size="11.5" fill="#53697b" font-weight="400" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">every 5 min, dry run by default</text>
+<text x="440.0" y="188.0" font-size="11.5" fill="#53697b" font-weight="400" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">Storage queue + PostgreSQL run ledger</text>
+<rect x="1140.0" y="139.0" width="270" height="52" rx="6" fill="#fff4e5" stroke="#c0761a" stroke-width="1.5" />
+<text x="1275.0" y="161.0" font-size="13.5" fill="#172b3d" font-weight="650" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">Scheduled hunt</text>
+<text x="1275.0" y="180.0" font-size="11.5" fill="#53697b" font-weight="400" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">every 6 h</text>
+<rect x="1735.0" y="132.0" width="230" height="68" rx="6" fill="#fff4e5" stroke="#c0761a" stroke-width="1.5" />
+<text x="1850.0" y="152.0" font-size="13.5" fill="#172b3d" font-weight="650" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">Hunt follow-ups (Jobs)</text>
+<text x="1850.0" y="170.0" font-size="11.5" fill="#53697b" font-weight="400" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">open queue checked every 5 min</text>
+<text x="1850.0" y="188.0" font-size="11.5" fill="#53697b" font-weight="400" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">starts queuing hunter directly</text>
+<rect x="1735.0" y="916.0" width="230" height="58" rx="6" fill="#fbf8f2" stroke="#b39a73" stroke-width="1.5" />
+<text x="1850.0" y="941.0" font-size="13.5" fill="#172b3d" font-weight="650" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">ps-tenant-inventory</text>
+<text x="1850.0" y="960.0" font-size="11.5" fill="#53697b" font-weight="400" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">daily 05:00 · A2A card</text>
+<rect x="467.2" y="364.3" width="206" height="52" rx="6" fill="#ffffff" stroke="#8498a5" stroke-width="1.5" />
+<text x="570.2" y="386.3" font-size="13.5" fill="#172b3d" font-weight="650" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">ps-user-investigation</text>
+<text x="570.2" y="405.3" font-size="11.5" fill="#53697b" font-weight="400" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">identity, sign-ins</text>
+<rect x="629.5" y="503.4" width="206" height="52" rx="6" fill="#ffffff" stroke="#8498a5" stroke-width="1.5" />
+<text x="732.5" y="525.4" font-size="13.5" fill="#172b3d" font-weight="650" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">ps-device-investigation</text>
+<text x="732.5" y="544.4" font-size="11.5" fill="#53697b" font-weight="400" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">endpoint, process, network</text>
+<rect x="571.5" y="676.8" width="206" height="52" rx="6" fill="#ffffff" stroke="#8498a5" stroke-width="1.5" />
+<text x="674.5" y="698.8" font-size="13.5" fill="#172b3d" font-weight="650" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">ps-cloud-posture</text>
+<text x="674.5" y="717.8" font-size="11.5" fill="#53697b" font-weight="400" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">Azure resource exposure</text>
+<rect x="337.0" y="754.0" width="206" height="52" rx="6" fill="#ffffff" stroke="#8498a5" stroke-width="1.5" />
+<text x="440.0" y="776.0" font-size="13.5" fill="#172b3d" font-weight="650" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">ps-container-investigation</text>
+<text x="440.0" y="795.0" font-size="11.5" fill="#53697b" font-weight="400" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">Kubernetes, containers</text>
+<rect x="44.5" y="452.0" width="206" height="52" rx="6" fill="#ffffff" stroke="#8498a5" stroke-width="1.5" />
+<text x="147.5" y="474.0" font-size="13.5" fill="#172b3d" font-weight="650" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">ps-agent-investigation</text>
+<text x="147.5" y="493.0" font-size="11.5" fill="#53697b" font-weight="400" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">AI-agent alerts</text>
+<rect x="206.8" y="364.3" width="206" height="52" rx="6" fill="#ffffff" stroke="#8498a5" stroke-width="1.5" />
+<text x="309.8" y="386.3" font-size="13.5" fill="#172b3d" font-weight="650" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">ps-phishing-triage</text>
+<text x="309.8" y="405.3" font-size="11.5" fill="#53697b" font-weight="400" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">email, phishing</text>
+<rect x="44.5" y="604.0" width="206" height="52" rx="6" fill="#ffffff" stroke="#8498a5" stroke-width="1.5" />
+<text x="147.5" y="626.0" font-size="13.5" fill="#172b3d" font-weight="650" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">ps-app-investigation</text>
+<text x="147.5" y="645.0" font-size="11.5" fill="#53697b" font-weight="400" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">OAuth apps, service principals</text>
+<rect x="1314.5" y="371.5" width="206" height="52" rx="6" fill="#ffffff" stroke="#8498a5" stroke-width="1.5" />
+<text x="1417.5" y="393.5" font-size="13.5" fill="#172b3d" font-weight="650" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">ps-hunter-user</text>
+<text x="1417.5" y="412.5" font-size="11.5" fill="#53697b" font-weight="400" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">identity hunts</text>
+<rect x="1457.0" y="549.0" width="206" height="52" rx="6" fill="#ffffff" stroke="#8498a5" stroke-width="1.5" />
+<text x="1560.0" y="571.0" font-size="13.5" fill="#172b3d" font-weight="650" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">ps-hunter-apps</text>
+<text x="1560.0" y="590.0" font-size="11.5" fill="#53697b" font-weight="400" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">OAuth apps, SPNs</text>
+<rect x="1409.0" y="726.5" width="206" height="52" rx="6" fill="#ffffff" stroke="#8498a5" stroke-width="1.5" />
+<text x="1512.0" y="748.5" font-size="13.5" fill="#172b3d" font-weight="650" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">ps-hunter-email</text>
+<text x="1512.0" y="767.5" font-size="11.5" fill="#53697b" font-weight="400" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">email, BEC</text>
+<rect x="935.0" y="726.5" width="206" height="52" rx="6" fill="#ffffff" stroke="#8498a5" stroke-width="1.5" />
+<text x="1038.0" y="748.5" font-size="13.5" fill="#172b3d" font-weight="650" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">ps-hunter-containers</text>
+<text x="1038.0" y="767.5" font-size="11.5" fill="#53697b" font-weight="400" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">Kubernetes hunts</text>
+<rect x="1172.0" y="726.5" width="206" height="52" rx="6" fill="#ffffff" stroke="#8498a5" stroke-width="1.5" />
+<text x="1275.0" y="748.5" font-size="13.5" fill="#172b3d" font-weight="650" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">ps-hunter-secrets</text>
+<text x="1275.0" y="767.5" font-size="11.5" fill="#53697b" font-weight="400" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">Key Vault, secret access</text>
+<rect x="887.0" y="549.0" width="206" height="52" rx="6" fill="#ffffff" stroke="#8498a5" stroke-width="1.5" />
+<text x="990.0" y="571.0" font-size="13.5" fill="#172b3d" font-weight="650" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">ps-hunter-ai-agents</text>
+<text x="990.0" y="590.0" font-size="11.5" fill="#53697b" font-weight="400" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">AI-agent hunts</text>
+<rect x="1029.5" y="371.5" width="206" height="52" rx="6" fill="#ffffff" stroke="#8498a5" stroke-width="1.5" />
+<text x="1132.5" y="393.5" font-size="13.5" fill="#172b3d" font-weight="650" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">ps-hunter-threat-intel</text>
+<text x="1132.5" y="412.5" font-size="11.5" fill="#53697b" font-weight="400" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">IOC sweeps, CVE-led hunts</text>
+<text x="1830.0" y="650.0" font-size="11.5" fill="#3d607c" font-weight="650" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">Purpose: no fixed domain.</text>
+<text x="1830.0" y="666.0" font-size="11.5" fill="#53697b" font-weight="400" text-anchor="middle" font-style="italic" font-family="DejaVu Sans,Arial,sans-serif">Starts from tenant anomalies,</text>
+<text x="1830.0" y="682.0" font-size="11.5" fill="#53697b" font-weight="400" text-anchor="middle" font-style="italic" font-family="DejaVu Sans,Arial,sans-serif">alert hotspots, exposure ranking</text>
+<text x="1830.0" y="698.0" font-size="11.5" fill="#53697b" font-weight="400" text-anchor="middle" font-style="italic" font-family="DejaVu Sans,Arial,sans-serif">and its own hunt history; tests</text>
+<text x="1830.0" y="714.0" font-size="11.5" fill="#53697b" font-weight="400" text-anchor="middle" font-style="italic" font-family="DejaVu Sans,Arial,sans-serif">broad hypotheses the domain</text>
+<text x="1830.0" y="730.0" font-size="11.5" fill="#53697b" font-weight="400" text-anchor="middle" font-style="italic" font-family="DejaVu Sans,Arial,sans-serif">hunters miss.</text>
+<text x="1830.0" y="754.0" font-size="11.5" fill="#3d607c" font-weight="650" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">Not called by an orchestrator.</text>
+<text x="1830.0" y="770.0" font-size="11.5" fill="#53697b" font-weight="400" text-anchor="middle" font-style="italic" font-family="DejaVu Sans,Arial,sans-serif">Nightly, its own follow-ups,</text>
+<text x="1830.0" y="786.0" font-size="11.5" fill="#53697b" font-weight="400" text-anchor="middle" font-style="italic" font-family="DejaVu Sans,Arial,sans-serif">or on demand.</text>
+<polyline points="1950.0,810.0 1950.0,610.0" fill="none" stroke="#c0761a" stroke-width="2" marker-end="url(#orange)" />
+<rect x="1735.0" y="810.0" width="230" height="52" rx="6" fill="#fff4e5" stroke="#c0761a" stroke-width="1.5" />
+<text x="1850.0" y="832.0" font-size="13.5" fill="#172b3d" font-weight="650" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">Nightly general hunt</text>
+<text x="1850.0" y="851.0" font-size="11.5" fill="#53697b" font-weight="400" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">daily 02:00 UTC (Jobs)</text>
+<rect x="67.0" y="916.0" width="236" height="58" rx="6" fill="#fbf8f2" stroke="#b39a73" stroke-width="1.5" />
+<text x="185.0" y="941.0" font-size="13.5" fill="#172b3d" font-weight="650" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">ps-exposure-prioritizer</text>
+<text x="185.0" y="960.0" font-size="11.5" fill="#53697b" font-weight="400" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">daily 07:30</text>
+<rect x="337.0" y="916.0" width="236" height="58" rx="6" fill="#fbf8f2" stroke="#b39a73" stroke-width="1.5" />
+<text x="455.0" y="941.0" font-size="13.5" fill="#172b3d" font-weight="650" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">ps-defender-admin-auditor</text>
+<text x="455.0" y="960.0" font-size="11.5" fill="#53697b" font-weight="400" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">daily 06:00</text>
+<rect x="607.0" y="916.0" width="236" height="58" rx="6" fill="#fbf8f2" stroke="#b39a73" stroke-width="1.5" />
+<text x="725.0" y="941.0" font-size="13.5" fill="#172b3d" font-weight="650" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">ps-detection-engineer</text>
+<text x="725.0" y="960.0" font-size="11.5" fill="#53697b" font-weight="400" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">weekly Mon 06:30</text>
+<rect x="659.4" y="972.0" width="131.2" height="19" rx="9" fill="#f3f0fa" stroke="#7a6aa8" stroke-width="1" />
+<text x="725.0" y="986.0" font-size="10.5" fill="#4b3d7a" font-weight="400" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">+ KQL Search MCP</text>
+<rect x="877.0" y="916.0" width="236" height="58" rx="6" fill="#fbf8f2" stroke="#b39a73" stroke-width="1.5" />
+<text x="995.0" y="941.0" font-size="13.5" fill="#172b3d" font-weight="650" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">foundry-agent-health</text>
+<text x="995.0" y="960.0" font-size="11.5" fill="#53697b" font-weight="400" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">daily 07:00</text>
+<rect x="1147.0" y="916.0" width="236" height="58" rx="6" fill="#fbf8f2" stroke="#b39a73" stroke-width="1.5" />
+<text x="1265.0" y="941.0" font-size="13.5" fill="#172b3d" font-weight="650" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">ps-exploitable-cve-finder</text>
+<text x="1265.0" y="960.0" font-size="11.5" fill="#53697b" font-weight="400" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">05:45 Server · 06:45 Workstation</text><text x="1265.0" y="986.0" font-size="11.5" fill="#53697b" font-weight="400" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">top-100 snapshots in PostgreSQL</text>
+<rect x="1417.0" y="916.0" width="236" height="58" rx="6" fill="#fbf8f2" stroke="#b39a73" stroke-width="1.5" />
+<text x="1535.0" y="941.0" font-size="13.5" fill="#172b3d" font-weight="650" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">ps-hunter-campaign</text>
+<text x="1535.0" y="960.0" font-size="11.5" fill="#53697b" font-weight="400" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">Foundry cron routine per campaign</text>
+<rect x="1449.0" y="972.0" width="172" height="19" rx="9" fill="#f3f0fa" stroke="#7a6aa8" stroke-width="1" />
+<text x="1535.0" y="986.0" font-size="10.5" fill="#4b3d7a" font-weight="400" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">+ Learn, KQL Search MCP</text>
+<polyline points="40.0,1190.0 86.0,1190.0" fill="none" stroke="#3d607c" stroke-width="2" marker-end="url(#arrow)" />
+<text x="98.0" y="1195.0" font-size="13" fill="#172b3d" font-weight="400" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif">A2A call (orchestrator to specialist)</text>
+<polyline points="383.8,1190.0 429.8,1190.0" fill="none" stroke="#c0761a" stroke-width="2" marker-end="url(#orange)" />
+<text x="441.8" y="1195.0" font-size="13" fill="#172b3d" font-weight="400" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif">start by Jobs Function / Defender</text>
+<polyline points="698.0,1190.0 744.0,1190.0" fill="none" stroke="#c0761a" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#orange)" />
+<text x="756.0" y="1195.0" font-size="13" fill="#172b3d" font-weight="400" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif">conditional start (follow-up)</text>
+<polyline points="982.6,1190.0 1028.6,1190.0" fill="none" stroke="#b03a3a" stroke-width="2" marker-end="url(#red)" />
+<text x="1040.6" y="1195.0" font-size="13" fill="#172b3d" font-weight="400" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif">guarded write to Defender XDR</text>
+<polyline points="1267.2,1190.0 1313.2,1190.0" fill="none" stroke="#2f8f83" stroke-width="2" stroke-dasharray="3 4" marker-end="url(#teal)" />
+<text x="1325.2" y="1195.0" font-size="13" fill="#172b3d" font-weight="400" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif">via shared PostgreSQL state</text>
+<rect x="1537.0" y="1180.0" width="116.8" height="19" rx="9" fill="#f3f0fa" stroke="#7a6aa8" stroke-width="1" />
+<text x="1595.4" y="1194.0" font-size="10.5" fill="#4b3d7a" font-weight="400" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">+ external MCP</text>
+<text x="1663.8" y="1195.0" font-size="13" fill="#172b3d" font-weight="400" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif">public reference MCP, generic search terms only</text>
+<text x="40.0" y="1222.0" font-size="12" fill="#53697b" font-weight="400" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif">Source: agents/*/agent.json (a2a_agents, a2a_card, extra_mcp) and functions/defender_jobs/dispatcher_jobs.py. AGENT_FULL_BLOCK pauses every automatic start.</text>
+</svg>

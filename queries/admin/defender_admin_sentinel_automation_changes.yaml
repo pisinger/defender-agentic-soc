@@ -1,0 +1,21 @@
+id: defender_admin_sentinel_automation_changes
+title: Sentinel automation rule control-plane changes
+description: Optional Azure Logs audit of Sentinel automation rule operations. Payload fields vary; inspect details before
+  treating actor or status as authoritative. Run only when CloudAuditEvents is confirmed available through Defender Advanced
+  Hunting.
+scenarios:
+- admin-audit
+entity_types: []
+tables:
+- CloudAuditEvents
+default_hours: 168
+max_hours: 720
+params: {}
+kql: |-
+  CloudAuditEvents
+  | where Timestamp between ({start} .. {end})
+  | where DataSource =~ "Azure Logs"
+  | where OperationName contains "Microsoft.SecurityInsights/automationRules"
+  | extend RuleId = extract(@"(?i)/automationRules/([^/?]+)", 1, AzureResourceId), Status = tostring(RawEventData["status"]), SubStatus = tostring(RawEventData["subStatus"])
+  | project Timestamp, ActionType, OperationName, RuleId, AzureResourceId, IPAddress, Status, SubStatus, RawEventData, AdditionalFields
+  | order by Timestamp desc

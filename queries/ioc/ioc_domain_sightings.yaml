@@ -1,0 +1,91 @@
+id: ioc_domain_sightings
+title: Sightings of domains and their subdomains across endpoint, DNS, email, click and cloud tables
+description: One row per supplied domain, source table and entity (device, mailbox, user or cloud workload) with hit count,
+  first and last time and short context, plus per-domain totals. A supplied domain matches itself and every subdomain, in device
+  connections and DNS events (where the tenant records them), download origin URLs, URLs in mail, sender and recipient domains, Safe Links clicks and cloud
+  workload DNS. A hit on a shared hosting, CDN, URL-shortener or cloud-provider domain needs corroboration; alerts that already
+  name the domain are in ioc_indicator_alert_overlap.
+scenarios:
+- ioc
+- incident
+- hunting
+entity_types:
+- domain
+- device
+- user
+tables:
+- DeviceNetworkEvents
+- DeviceEvents
+- DeviceFileEvents
+- EmailUrlInfo
+- EmailEvents
+- UrlClickEvents
+- CloudDnsEvents
+default_hours: 168
+max_hours: 720
+params:
+  domains:
+    type: domain[]
+    required: true
+kql: |-
+  let domainList = toscalar(print v = {domains} | mv-expand v to typeof(string) | summarize make_set(tolower(v)));
+  let hostOf = (u: string) {{ tolower(trim_end(@"\.", extract(@"^(?:[A-Za-z][A-Za-z0-9+.-]*://)?(?:[^@/]*@)?([^/:?#\s\\]+)", 1, u))) }};
+  let sightings = union
+      (DeviceNetworkEvents
+      | where Timestamp between ({start} .. {end})
+      | where RemoteUrl has_any (domainList) or (ActionType == "DnsConnectionInspected" and AdditionalFields has_any (domainList))
+      | project Timestamp, Host = iff(isnotempty(RemoteUrl), hostOf(RemoteUrl), hostOf(tostring(parse_json(AdditionalFields).query))),
+          SourceTable = "DeviceNetworkEvents", EntityType = "device", Entity = DeviceName,
+          Context = strcat(ActionType, " ", RemoteIP, ":", RemotePort, " by ", InitiatingProcessFileName)),
+      (DeviceEvents
+      | where Timestamp between ({start} .. {end})
+      | where ActionType == "DnsQueryResponse"
+      | where AdditionalFields has_any (domainList)
+      | project Timestamp, Host = hostOf(tostring(parse_json(AdditionalFields).DnsQueryString)), SourceTable = "DeviceEvents",
+          EntityType = "device", Entity = DeviceName, Context = strcat("DNS answer to ", InitiatingProcessFileName)),
+      (DeviceFileEvents
+      | where Timestamp between ({start} .. {end})
+      | where FileOriginUrl has_any (domainList) or FileOriginReferrerUrl has_any (domainList)
+      | extend OriginHost = hostOf(FileOriginUrl)
+      | project Timestamp, Host = iff(OriginHost has_any (domainList), OriginHost, hostOf(FileOriginReferrerUrl)), SourceTable = "DeviceFileEvents",
+          EntityType = "device", Entity = DeviceName, Context = strcat("download ", FileName, " by ", InitiatingProcessFileName)),
+      (EmailUrlInfo
+      | where Timestamp between ({start} .. {end})
+      | where UrlDomain has_any (domainList)
+      | project Timestamp, NetworkMessageId, Host = tolower(UrlDomain), UrlLocation
+      | join kind=inner (EmailEvents
+          | where Timestamp between ({start} .. {end})
+          | project NetworkMessageId, RecipientEmailAddress, EmailDirection, DeliveryAction) on NetworkMessageId
+      | project Timestamp, Host, SourceTable = "EmailUrlInfo", EntityType = "mailbox", Entity = RecipientEmailAddress,
+          Context = strcat(EmailDirection, " mail, URL in ", UrlLocation, ", ", DeliveryAction)),
+      (EmailEvents
+      | where Timestamp between ({start} .. {end})
+      | where SenderFromDomain has_any (domainList) or SenderMailFromDomain has_any (domainList)
+      | project Timestamp, Host = tolower(iff(SenderFromDomain has_any (domainList), SenderFromDomain, SenderMailFromDomain)), SourceTable = "EmailEvents",
+          EntityType = "mailbox", Entity = RecipientEmailAddress, Context = strcat(EmailDirection, " mail from ", SenderFromAddress, ", ", DeliveryAction)),
+      (EmailEvents
+      | where Timestamp between ({start} .. {end})
+      | where EmailDirection != "Inbound" and RecipientDomain has_any (domainList)
+      | project Timestamp, Host = tolower(RecipientDomain), SourceTable = "EmailEvents", EntityType = "mailbox", Entity = SenderFromAddress,
+          Context = strcat(EmailDirection, " mail sent to the domain, ", DeliveryAction)),
+      (UrlClickEvents
+      | where Timestamp between ({start} .. {end})
+      | where Url has_any (domainList)
+      | project Timestamp, Host = hostOf(Url), SourceTable = "UrlClickEvents", EntityType = "user", Entity = AccountUpn,
+          Context = strcat("click ", ActionType, " in ", Workload)),
+      (CloudDnsEvents
+      | where Timestamp between ({start} .. {end})
+      | where DnsQuery has_any (domainList)
+      | project Timestamp, Host = hostOf(DnsQuery), SourceTable = "CloudDnsEvents", EntityType = "cloud",
+          Entity = coalesce(HostName, KubernetesPodName, AzureResourceId, AwsResourceName, GcpFullResourceName),
+          Context = strcat("DNS ", DnsQueryTypeName, " ", DnsResponseCodeName, " by ", ProcessName));
+  let s = materialize(sightings
+      | mv-apply d = domainList to typeof(string) on (where Host == d or Host endswith strcat(".", d) | top 1 by strlen(d) desc | project Indicator = d)
+      | extend Entity = iff(isempty(Entity), "(unknown)", Entity)
+      | summarize Hits = count(), FirstSeen = min(Timestamp), LastSeen = max(Timestamp), Hosts = make_set(Host, 5),
+          Context = make_set(substring(Context, 0, 120), 5) by Indicator, SourceTable, EntityType, Entity);
+  s
+  | join kind=inner (s | summarize IndicatorHits = sum(Hits), IndicatorEntities = dcount(Entity), IndicatorTables = dcount(SourceTable) by Indicator) on Indicator
+  | project Indicator, IndicatorHits, IndicatorEntities, IndicatorTables, SourceTable, EntityType, Entity, Hits, FirstSeen, LastSeen, Hosts, Context
+  | order by IndicatorHits desc, Indicator asc, Hits desc
+  | take 500

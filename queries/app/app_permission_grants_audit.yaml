@@ -1,0 +1,53 @@
+id: app_permission_grants_audit
+title: Entra audit events that grant permissions or roles to OAuth apps
+description: Finds Entra app-only role assignments, delegated permission grants, user consent, and directory role
+  assignments for specified application or service principal IDs. Returns the audit actor and changed permission details
+  where CloudAppEvents provides them; missing actor or target properties remain explicit gaps.
+scenarios:
+- app
+- incident
+- hunting
+entity_types:
+- app
+- user
+tables:
+- CloudAppEvents
+default_hours: 168
+max_hours: 720
+params:
+  app_ids:
+    type: guid[]
+    required: true
+kql: |-
+  let Ids = {app_ids};
+  CloudAppEvents
+  | where Timestamp between ({start} .. {end})
+  | where ActionType in ("Add app role assignment to service principal.", "Add delegated permission grant.",
+      "Consent to application.", "Add app role assignment grant to user.", "Add member to role.",
+      "Add eligible member to role.", "Add scoped member to role.")
+  | extend R = parse_json(RawEventData)
+  | mv-apply m = R.ModifiedProperties on (
+      extend M = todynamic(tostring(m))
+      | summarize Props = make_bag(bag_pack(tostring(M.Name), tostring(M.NewValue))))
+  | mv-apply t = R.Target on (
+      summarize TargetIds = make_set(tostring(t.ID), 20), TargetNames = make_set(tostring(t.Name), 20))
+  | extend AppId = coalesce(tostring(Props["ServicePrincipal.AppId"]), tostring(Props["AppId"]), tostring(R.AppId),
+          iff(ActionType == "Consent to application.", tostring(ObjectId), "")),
+      ServicePrincipalId = coalesce(tostring(Props["ServicePrincipal.ObjectID"]), tostring(Props["ServicePrincipal.ObjectId"]),
+          iff(ActionType != "Consent to application.", tostring(ObjectId), "")),
+      Actor = coalesce(AccountDisplayName, tostring(R.UserId), tostring(R.InitiatedBy.user.displayName), tostring(R.InitiatedBy.app.displayName)),
+      ActorId = coalesce(AccountObjectId, tostring(R.UserId), tostring(R.InitiatedBy.user.id), tostring(R.InitiatedBy.app.servicePrincipalId)),
+      ActorUPN = coalesce(iff(AccountId contains "@", AccountId, ""), tostring(R.InitiatedBy.user.userPrincipalName)),
+      ActorType = case(toint(R.UserType) == 4 or isnotempty(tostring(R.InitiatedBy.app.servicePrincipalId)), "application or service principal",
+          isnotempty(AccountObjectId) or isnotempty(tostring(R.UserId)), "user", "unknown"),
+      Permission = coalesce(tostring(Props["AppRole.Value"]), tostring(Props["DelegatedPermissionGrant.Scope"]),
+          extract(@"Scope: ([^,\]]+)", 1, tostring(Props["ConsentAction.Permissions"]))),
+      ConsentType = coalesce(tostring(Props["DelegatedPermissionGrant.ConsentType"]), tostring(Props["ConsentContext.IsAdminConsent"])),
+      AppName = tostring(Props["ServicePrincipal.DisplayName"]),
+      AssignedUser = tostring(Props["User.UPN"])
+  | where AppId in~ (Ids) or ServicePrincipalId in~ (Ids) or array_length(set_intersect(TargetIds, Ids)) > 0
+  | project Timestamp, AppId, ServicePrincipalId, AppName = substring(AppName, 0, 160), ActionType, Actor, ActorUPN, ActorId, ActorType,
+      Permission = substring(Permission, 0, 500), ConsentType, AssignedUser,
+      TargetIds, TargetNames, IPAddress, CountryCode, IsAdminOperation, ReportId
+  | order by Timestamp desc
+  | take 200

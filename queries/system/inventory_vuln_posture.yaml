@@ -1,0 +1,31 @@
+id: inventory_vuln_posture
+title: Vulnerability posture per product and version
+description: 'Per vulnerable product version on devices active in the window: devices, CVE count, critical CVEs, CVEs with
+  a public exploit and max CVSS (top 200, exploitable and critical first).'
+scenarios:
+- inventory
+- hunting
+- exposure
+entity_types:
+- device
+tables:
+- DeviceTvmSoftwareVulnerabilities
+- DeviceTvmSoftwareVulnerabilitiesKB
+- DeviceInfo
+default_hours: 168
+max_hours: 720
+footprint: vuln_posture
+params: {}
+kql: |-
+  let active = DeviceInfo
+      | where Timestamp between ({start} .. {end})
+      | distinct DeviceId;
+  DeviceTvmSoftwareVulnerabilities
+  | where DeviceId in (active)
+  | join kind=leftouter (DeviceTvmSoftwareVulnerabilitiesKB | project CveId, IsExploitAvailable, CvssScore) on CveId
+  | summarize Devices = dcount(DeviceId), Cves = dcount(CveId), Critical = dcountif(CveId, VulnerabilitySeverityLevel == "Critical"),
+      Exploitable = dcountif(CveId, IsExploitAvailable == 1), MaxCvss = max(CvssScore)
+      by Category = "vuln_posture", Name = strcat(SoftwareVendor, " ", SoftwareName), Version = SoftwareVersion
+  | extend Detail = strcat("CVEs ", Cves, ", critical ", Critical, ", exploitable ", Exploitable, ", max CVSS ", MaxCvss)
+  | sort by Exploitable desc, Critical desc, Devices desc
+  | take 200

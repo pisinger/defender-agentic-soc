@@ -1,0 +1,50 @@
+id: cloud_resource_lookup
+title: Resolve Azure resources to Exposure Graph nodes and resource groups
+description: 'From resource names or ARM IDs (incident entities) find the Exposure Graph node(s): node id, type, name, ARM
+  ID, subscription and resource group parsed from the ARM ID, region, internet exposure (exposedToInternet, external scanner
+  reachability, reason), sensitive data flag and criticality (0 very high .. 3 low). An ARM ID matches exactly; a plain name
+  matches the resource name or the node name (short or FQDN) and can return several nodes in different groups. Up to 25 rows.
+  Empty = not in the Exposure Graph (not assessed), not ''no exposure''.'
+scenarios:
+- cloud-posture
+entity_types:
+- cloud
+tables:
+- ExposureGraphNodes
+default_hours: 24
+max_hours: 720
+state_table: true
+params:
+  resources:
+    type: text[]
+    required: true
+kql: |-
+  let Wanted = {resources};
+  let WantedArm = toscalar(print W = Wanted | mv-expand W to typeof(string) | extend W = tolower(trim_end(@"/", trim(@"\s", W)))
+      | summarize make_set_if(W, W startswith "/subscriptions/"));
+  let WantedNames = toscalar(print W = Wanted | mv-expand W to typeof(string) | extend W = tolower(trim(@"\s", W))
+      | summarize make_set_if(W, not(W startswith "/subscriptions/")));
+  ExposureGraphNodes
+      | where not(Categories has "finding")
+      | where EntityIds has "AzureResourceId"
+      | where NodeLabel != "microsoft.authorization/roleassignments"
+      | mv-expand E = EntityIds
+      | where tostring(E.type) == "AzureResourceId"
+      | extend ArmId = tolower(tostring(E.id))
+  | extend ArmName = extract(@"([^/]+)$", 1, ArmId), NodeLower = tolower(NodeName), ShortName = tolower(tostring(split(NodeName, ".")[0]))
+  | where ArmId in (WantedArm) or ArmName in (WantedNames) or NodeLower in (WantedNames) or ShortName in (WantedNames)
+  | extend Raw = NodeProperties.rawData
+  | extend Region = tostring(Raw.nativeEnvironmentRegionName),
+      InternetExposed = isnotempty(Raw.exposedToInternet),
+      ExposureWidth = tostring(Raw.exposedToInternet.exposureWidth),
+      ExposureReason = tostring(Raw.exposedToInternet.decisionEvidence.summary),
+      ScannerReachable = isnotempty(Raw.internetReachableByExternalScannerDetails),
+      ContainsSensitiveData = tobool(Raw.containsSensitiveData),
+      CriticalityLevel = toint(Raw.criticalityLevel.criticalityLevel),
+      CriticalityRules = Raw.criticalityLevel.ruleNames
+  | extend Criticality = case(isnull(CriticalityLevel), "none", CriticalityLevel == 0, "very high", CriticalityLevel == 1, "high",
+      CriticalityLevel == 2, "medium", "low")
+  | extend SubscriptionId = extract(@"^/subscriptions/([^/]+)", 1, ArmId), ResourceGroup = extract(@"^/subscriptions/[^/]+/resourcegroups/([^/]+)", 1, ArmId)
+  | project NodeId, NodeLabel, NodeName, ArmId, SubscriptionId, ResourceGroup, Region, InternetExposed, ExposureWidth, ExposureReason,
+      ScannerReachable, ContainsSensitiveData, CriticalityLevel, Criticality, CriticalityRules, Categories
+  | take 25

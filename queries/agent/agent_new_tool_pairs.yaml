@@ -1,0 +1,50 @@
+id: agent_new_tool_pairs
+title: AI agents using tools new to them
+description: Agent and tool pairs first seen in the window but not in the preceding baseline, labelled as a new agent, a tool
+  new to the whole fleet, or a tool that only other agents used before (borrowed capability), with how many agents use the
+  tool. A new tool on an established agent, especially one that was exclusive to another agent, is the lead. Adapted from
+  queries/foundry-agent-hunting.md Q23 and Q24.
+scenarios:
+- agent
+- hunting
+entity_types:
+- agent
+tables:
+- CloudAppEvents
+default_hours: 48
+max_hours: 720
+params:
+  agents:
+    type: agent[]
+    required: false
+  baseline_days:
+    type: int
+    required: false
+    default: 14
+    min: 1
+    max: 23
+kql: |-
+  let calls = CloudAppEvents
+      | where Timestamp between (({start} - {baseline_days} * 1d) .. {end})
+      | where ActionType startswith "ExecuteTool"
+      | extend R = parse_json(RawEventData)
+      | extend Agent = tostring(R.AgentName), AgentId = tostring(R.AgentId), Tool = tostring(R.ToolName), ToolType = tostring(R.ToolType)
+      | where isnotempty(Agent) and isnotempty(Tool);
+  let basePairs = calls | where Timestamp < {start} | distinct Agent, Tool | extend KnownPair = true;
+  let baseAgents = calls | where Timestamp < {start} | distinct Agent | extend KnownAgent = true;
+  let baseTools = calls | where Timestamp < {start} | summarize PriorToolAgents = make_set(Agent, 10) by Tool;
+  let fleet = calls | where Timestamp >= {start} | summarize AgentsUsingToolNow = dcount(Agent) by Tool;
+  calls
+  | where Timestamp >= {start}
+  | where array_length({agents}) == 0 or Agent in~ ({agents}) or AgentId in ({agents})
+  | summarize Calls = count(), First = min(Timestamp), Last = max(Timestamp) by Agent, Tool, ToolType
+  | join kind=leftanti basePairs on Agent, Tool
+  | join kind=leftouter baseAgents on Agent
+  | join kind=leftouter baseTools on Tool
+  | join kind=leftouter fleet on Tool
+  | extend Kind = case(isempty(KnownAgent), "new agent", isnull(PriorToolAgents), "tool new to fleet", "tool used before by other agents")
+  | project Agent, Tool, ToolType, Kind, Calls, AgentsUsingToolNow, PriorToolAgents, First, Last
+  | extend Rank = case(Kind == "tool used before by other agents", 1, Kind == "tool new to fleet", 2, 3)
+  | order by Rank asc, First desc
+  | project-away Rank
+  | take 300

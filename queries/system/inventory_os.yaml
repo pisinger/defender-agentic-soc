@@ -1,0 +1,23 @@
+id: inventory_os
+title: OS platforms and versions per device type
+description: 'Latest DeviceInfo per onboarded device, counted by device type, OS platform, OS version and OS distribution:
+  what operating systems and server versions this tenant runs (no device names).'
+scenarios:
+- inventory
+- hunting
+entity_types:
+- device
+tables:
+- DeviceInfo
+default_hours: 168
+max_hours: 720
+footprint: os
+params: {}
+kql: |-
+  DeviceInfo
+  | where Timestamp between ({start} .. {end})
+  | summarize arg_max(Timestamp, OSPlatform, OSVersion, OSDistribution, OSVersionInfo, DeviceType) by DeviceId
+  | extend Version = iff(isnotempty(OSVersionInfo), OSVersionInfo, OSVersion)
+  | summarize Devices = dcount(DeviceId), FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+      by Category = iff(DeviceType == "Server", "server_os", "os"), Name = coalesce(OSDistribution, OSPlatform), Version, DeviceType
+  | top 200 by Devices desc

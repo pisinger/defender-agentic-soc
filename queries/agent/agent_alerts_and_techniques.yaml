@@ -1,0 +1,37 @@
+id: agent_alerts_and_techniques
+title: Alerts and techniques on AI agents
+description: Alerts with AIAgent evidence for the agents, with title, severity, detection source, MITRE ATLAS/ATT&CK techniques,
+  alerts in the last 7 days, and the other entities in those alerts. (Q16, Q17b, Q17c)
+scenarios:
+- agent
+- incident
+entity_types:
+- agent
+tables:
+- AlertEvidence
+- AlertInfo
+default_hours: 720
+max_hours: 720
+params:
+  agents:
+    type: agent[]
+    required: true
+kql: |-
+  let agentAlerts = AlertEvidence
+      | where Timestamp between ({start} .. {end})
+      | where EntityType == "AIAgent"
+      | extend AF = parse_json(AdditionalFields)
+      | where tostring(AF.AgentName) in~ ({agents}) or tostring(AF.AgentId) in ({agents})
+      | distinct AlertId, AgentName = tostring(AF.AgentName);
+  let nearby = AlertEvidence
+      | where Timestamp between ({start} .. {end})
+      | where EntityType != "AIAgent"
+      | join kind=inner agentAlerts on AlertId
+      | summarize OtherEntities = make_set(strcat(EntityType, ":", coalesce(AccountUpn, DeviceName, RemoteIP, RemoteUrl, FileName, Application)), 15) by AlertId;
+  AlertInfo
+  | where Timestamp between ({start} .. {end})
+  | summarize arg_min(Timestamp, Title, Severity, Category, AttackTechniques, DetectionSource) by AlertId
+  | join kind=inner agentAlerts on AlertId
+  | join kind=leftouter nearby on AlertId
+  | summarize Alerts = dcount(AlertId), AlertsLast7d = dcountif(AlertId, Timestamp > ago(7d)), Titles = make_set(Title, 5), Severities = make_set(Severity),
+      Techniques = make_set(AttackTechniques, 10), Detection = make_set(DetectionSource, 3), OtherEntities = make_set(OtherEntities, 15) by AgentName

@@ -1,0 +1,48 @@
+id: email_teams_external_messages
+title: Teams messages from external senders, threat verdicts and help-desk impersonation
+description: Teams messages in external threads or with a threat verdict, grouped by sender with URLs, recipients, first-seen
+  status against the preceding baseline_days and a flag for help-desk or security-team display names. External chats posing
+  as IT support are a common vishing and remote-access lure after mail bombing; regular partner chats also appear, so read
+  NewSender and ImpersonationName first.
+scenarios:
+- email
+- hunting
+entity_types:
+- user
+- url
+tables:
+- MessageEvents
+- MessageUrlInfo
+default_hours: 168
+max_hours: 504
+params:
+  baseline_days:
+    type: int
+    required: false
+    default: 7
+    min: 1
+    max: 9
+kql: |-
+  let knownList = toscalar(MessageEvents
+      | where Timestamp between (({start} - {baseline_days} * 1d) .. {start})
+      | where IsExternalThread
+      | summarize make_set(tolower(SenderEmailAddress), 10000));
+  let urls = MessageUrlInfo
+      | where Timestamp between ({start} .. {end})
+      | summarize MsgUrls = make_set(substring(Url, 0, 200), 5), MsgUrlDomains = make_set(UrlDomain, 5) by TeamsMessageId;
+  MessageEvents
+  | where Timestamp between ({start} .. {end})
+  | where IsExternalThread or isnotempty(ThreatTypes) or DeliveryAction !in ("Delivered", "")
+  | join kind=leftouter urls on TeamsMessageId
+  | extend ImpersonationName = SenderDisplayName matches regex @"(?i)(help\s*desk|service\s*desk|\bit[\s-]*(support|team|helpdesk|admin)|tech(nical)?\s*support|security\s*(team|desk|operations)|microsoft|office\s*365|m365|administrator|sysadmin)"
+  | summarize Messages = count(), Threads = dcount(ThreadId), ExternalMessages = countif(IsExternalThread),
+      SampleRecipients = make_set(substring(tostring(RecipientDetails), 0, 200), 3), ThreadTypes = make_set(ThreadType, 3),
+      DeliveryActions = make_set(DeliveryAction, 3), Threats = make_set_if(ThreatTypes, isnotempty(ThreatTypes), 3),
+      SafetyTips = make_set_if(SafetyTip, isnotempty(SafetyTip), 3), Urls = make_set(MsgUrls, 5), UrlDomains = make_set(MsgUrlDomains, 5),
+      First = min(Timestamp), Last = max(Timestamp)
+      by SenderEmailAddress, SenderDisplayName = substring(SenderDisplayName, 0, 100), SenderType, ImpersonationName
+  | extend NewSender = ExternalMessages > 0 and not(set_has_element(knownList, tolower(SenderEmailAddress)))
+  | where NewSender or ImpersonationName or array_length(Threats) > 0 or DeliveryActions has_any ("Blocked", "Quarantine", "Removed")
+  | extend Score = iff(ImpersonationName, 3, 0) + iff(array_length(Threats) > 0, 3, 0) + iff(NewSender, 1, 0) + iff(array_length(Urls) > 0, 1, 0)
+  | order by Score desc, Last desc
+  | take 200

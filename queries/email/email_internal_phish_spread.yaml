@@ -1,0 +1,74 @@
+id: email_internal_phish_spread
+title: Links or attachments first received from outside, then sent on internally
+description: URLs (host and path) and attachment hashes that first arrived in inbound mail from a few external senders and
+  were later sent by internal mailboxes to colleagues or outside, flagged when the inbound copy had a threat verdict or the
+  internal copies reached many recipients. A compromised mailbox spreading a received phish is the target; forwarded
+  newsletters and shared documents are the usual benign cause, so check the internal senders' sign-ins.
+scenarios:
+- email
+- hunting
+entity_types:
+- user
+- url
+- file
+tables:
+- EmailEvents
+- EmailUrlInfo
+- EmailAttachmentInfo
+default_hours: 168
+max_hours: 720
+params:
+  upns:
+    type: upn[]
+    required: false
+  min_internal_recipients:
+    type: int
+    required: false
+    default: 5
+    min: 1
+    max: 500
+  max_external_senders:
+    type: int
+    required: false
+    default: 3
+    min: 1
+    max: 50
+kql: |-
+  let mail = materialize(EmailEvents
+      | where Timestamp between ({start} .. {end})
+      | where EmailDirection in ("Inbound", "Intra-org", "Outbound")
+      | project Timestamp, NetworkMessageId, EmailDirection, SenderFromAddress, SenderFromDomain, RecipientEmailAddress,
+          Subject, Threat = coalesce(ThreatTypes, OriginalThreatTypes));
+  let urls = EmailUrlInfo
+      | where Timestamp between ({start} .. {end})
+      | extend U = parse_url(Url)
+      | extend Indicator = tolower(strcat(tostring(U.Host), tostring(U.Path)))
+      | where strlen(Indicator) > 3 and isnotempty(tostring(U.Path)) and tostring(U.Path) != "/"
+      | distinct NetworkMessageId, Indicator, Kind = "url";
+  let files = EmailAttachmentInfo
+      | where Timestamp between ({start} .. {end})
+      | where isnotempty(SHA256)
+      | distinct NetworkMessageId, Indicator = SHA256, Kind = "sha256";
+  let ind = union urls, files
+      | join kind=inner mail on NetworkMessageId;
+  let inbound = ind
+      | where EmailDirection == "Inbound"
+      | summarize InboundFirst = min(Timestamp), ExternalSenders = dcount(SenderFromDomain), ExternalSenderSample = make_set(SenderFromAddress, 3),
+          InboundThreats = make_set_if(Threat, isnotempty(Threat), 3), InboundRecipients = dcount(RecipientEmailAddress)
+          by Indicator, Kind
+      | where ExternalSenders <= {max_external_senders};
+  ind
+  | where EmailDirection in ("Intra-org", "Outbound")
+  | where array_length({upns}) == 0 or SenderFromAddress in~ ({upns})
+  | join kind=inner inbound on Indicator, Kind
+  | where Timestamp > InboundFirst
+  | summarize InternalFirst = min(Timestamp), InternalSenders = make_set(SenderFromAddress, 10), InternalMessages = dcount(NetworkMessageId),
+      InternalRecipients = dcount(RecipientEmailAddress), Directions = make_set(EmailDirection), InternalThreats = make_set_if(Threat, isnotempty(Threat), 3),
+      SampleSubjects = make_set(substring(Subject, 0, 120), 3)
+      by Indicator = substring(Indicator, 0, 250), Kind, InboundFirst, ExternalSenders, ExternalSenderSample = tostring(ExternalSenderSample),
+      InboundThreats = tostring(InboundThreats), InboundRecipients
+  | where InboundThreats != "[]" or array_length(InternalThreats) > 0 or InternalRecipients >= {min_internal_recipients}
+  | extend HoursToSpread = round((InternalFirst - InboundFirst) / 1h, 1)
+  | extend Score = toint(InboundThreats != "[]") * 3 + toint(array_length(InternalThreats) > 0) * 2 + toint(InternalRecipients >= {min_internal_recipients})
+  | order by Score desc, InternalRecipients desc
+  | take 200

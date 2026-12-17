@@ -1,0 +1,65 @@
+id: container_exposure_identity
+title: Who can reach the cluster and what the cluster can reach (Exposure Graph)
+description: 'TO_CLUSTER rows: principals with permissions on the cluster and their roles. FROM_CLUSTER rows: managed identities
+  / service principals of the cluster, its node pools or VMSS and the resources they have permissions on, with role and source
+  level. FROM_CLUSTER empty = minimal identity blast radius. (EQC2, replaces EQ2, EQ3, EQ10)'
+scenarios:
+- container
+entity_types:
+- cloud
+tables:
+- ExposureGraphNodes
+- ExposureGraphEdges
+default_hours: 24
+max_hours: 720
+state_table: true
+params:
+  clusters:
+    type: text[]
+    required: true
+kql: |-
+  let ClusterNames = {clusters};
+  let K8sTypes = dynamic(["microsoft.containerservice/managedclusters", "microsoft.kubernetes/connectedclusters"]);
+  let ClusterNode = ExposureGraphNodes
+      | where NodeName in~ (ClusterNames)
+      | where NodeLabel in (K8sTypes)
+      | project NodeId, NodeName;
+  let RbacToCluster = ExposureGraphEdges
+  | where EdgeLabel == "has permissions to" and TargetNodeName in~ (ClusterNames)
+  | where TargetNodeLabel in (K8sTypes)
+  | extend Roles = parse_json(tostring(EdgeProperties.rawData.permissions))
+  | mv-expand RoleRaw = parse_json(tostring(Roles.roles))
+  | extend Role = parse_json(tostring(RoleRaw))
+  | project Direction = "TO_CLUSTER", PrincipalName = SourceNodeName, PrincipalType = SourceNodeLabel,
+      TargetResource = TargetNodeName, TargetResourceType = TargetNodeLabel, RoleName = tostring(Role.name), SourceLevel = "N/A";
+  let NodePools = ExposureGraphEdges
+  | where SourceNodeId in ((ClusterNode | project NodeId))
+  | where EdgeLabel == "maintains" and TargetNodeLabel == "K8s-nodepool"
+  | project NodePoolId = TargetNodeId, NodePoolName = TargetNodeName;
+  let VmssNodes = ExposureGraphEdges
+  | where SourceNodeId in ((NodePools | project NodePoolId))
+  | where EdgeLabel == "maintains" and TargetNodeLabel == "microsoft.compute/virtualmachines"
+  | project VmssId = TargetNodeId, VmssName = TargetNodeName;
+  let AllIdentities = ExposureGraphEdges
+  | where SourceNodeId in ((ClusterNode | project NodeId))
+      or SourceNodeId in ((NodePools | project NodePoolId))
+      or SourceNodeId in ((VmssNodes | project VmssId))
+  | where EdgeLabel == "can authenticate as"
+  | where TargetNodeLabel in ("managedidentity", "serviceprincipal")
+  | project IdentityId = TargetNodeId, IdentityName = TargetNodeName, IdentityLabel = TargetNodeLabel,
+      SourceLevel = case(SourceNodeId in ((ClusterNode | project NodeId)), "Cluster",
+          SourceNodeId in ((NodePools | project NodePoolId)), "NodePool", "VMSS");
+  let IdentityPermissions = ExposureGraphEdges
+  | where EdgeLabel == "has permissions to"
+  | where SourceNodeId in ((AllIdentities | project IdentityId))
+  | where not(TargetNodeLabel in ("user", "group", "entra-userCookie", "serviceprincipal", "managedidentity",
+      "mdcSecurityRecommendation", "mdcManagementRecommendation", "mdcAuditingRecommendation", "Cve"))
+  | extend Roles = parse_json(tostring(EdgeProperties.rawData))
+  | mv-expand RoleRaw = parse_json(tostring(Roles.permissions.roles))
+  | extend RoleName = tostring(parse_json(tostring(RoleRaw)).name)
+  | join kind=inner AllIdentities on $left.SourceNodeId == $right.IdentityId
+  | project Direction = "FROM_CLUSTER", PrincipalName = IdentityName, PrincipalType = IdentityLabel,
+      TargetResource = TargetNodeName, TargetResourceType = TargetNodeLabel, RoleName = coalesce(RoleName, "Unknown"), SourceLevel;
+  union RbacToCluster, IdentityPermissions
+  | order by Direction asc, RoleName asc
+  | take 500

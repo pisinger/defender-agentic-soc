@@ -1,0 +1,90 @@
+id: exposure_attack_paths
+title: Attack paths from high/critical devices (Exposure Graph)
+description: High/critical-criticality devices (Exposure Graph) with access edges (authenticate, logon, permissions, admin,
+  credentials, ...) or relationships to critical assets, enriched with exposure, public IP, last activity, latest interactive
+  logon user and 30-day device and user alert counts; one row per device (relationships listed), RiskScore, top N.
+scenarios:
+- exposure
+- device
+entity_types:
+- device
+tables:
+- ExposureGraphNodes
+- ExposureGraphEdges
+- DeviceInfo
+- DeviceEvents
+- DeviceLogonEvents
+- AlertEvidence
+- AlertInfo
+default_hours: 720
+max_hours: 720
+params:
+  top_assets:
+    type: int
+    required: false
+    default: 20
+    min: 1
+    max: 200
+kql: |-
+  let topAssets = {top_assets};
+  let AccessEdgeTerms = dynamic(["authenticate", "impersonate", "logon", "permissions", "access", "role", "administrator", "owns", "member", "credentials"]);
+  let DeviceLatest =
+      DeviceInfo
+      | where Timestamp between ({start} .. {end})
+      | summarize arg_max(Timestamp, PublicIP, ExposureLevel, OnboardingStatus, OSPlatform, DeviceType) by DeviceName
+      | project DeviceName, PublicIP, ExposureLevel, OnboardingStatus, OSPlatform, DeviceType;
+  let LastActivity =
+      DeviceEvents
+      | where Timestamp between (({end} - 7d) .. {end})
+      | summarize LastActive = max(Timestamp) by DeviceName;
+  let LogonLatest =
+      DeviceLogonEvents
+      | where Timestamp between (({end} - 7d) .. {end})
+      | where ActionType == "LogonSuccess" and LogonType in ("Interactive", "RemoteInteractive")
+      | summarize arg_max(Timestamp, AccountName, AccountDomain, RemoteIP) by DeviceName
+      | project DeviceName, LogonUser = strcat(AccountDomain, "\\", AccountName), LogonAccount = AccountName, LogonSourceIP = RemoteIP;
+  let AlertsPerDevice =
+      AlertEvidence
+      | where Timestamp between ({start} .. {end})
+      | where isnotempty(DeviceName)
+      | join kind=inner (AlertInfo | where Timestamp between ({start} .. {end}) | project AlertId, Severity) on AlertId
+      | summarize DeviceAlertCount = dcount(AlertId), DeviceHighSevAlerts = dcountif(AlertId, Severity == "High") by DeviceName;
+  let AlertsPerUser =
+      AlertEvidence
+      | where Timestamp between ({start} .. {end})
+      | where isnotempty(AccountName)
+      | summarize UserAlertCount = dcount(AlertId) by LogonAccount = AccountName;
+  let CriticalDevices =
+      ExposureGraphNodes
+      | where NodeLabel has "device"
+      | where tostring(NodeProperties) contains '"hasHighOrCritical":true'
+      | extend CriticalityLevel = toint(coalesce(NodeProperties.rawData.criticalityLevel.criticalityLevel, NodeProperties.criticalityLevel.criticalityLevel)), CriticalityRules = coalesce(NodeProperties.rawData.criticalityLevel.ruleNames, NodeProperties.criticalityLevel.ruleNames)
+      | project DeviceNodeId = NodeId, DeviceName = NodeName, CriticalityLevel, CriticalityRules
+      | join kind=leftouter DeviceLatest on DeviceName
+      | join kind=leftouter LastActivity on DeviceName
+      | join kind=leftouter LogonLatest on DeviceName
+      | join kind=leftouter AlertsPerDevice on DeviceName
+      | join kind=leftouter AlertsPerUser on LogonAccount
+      | project DeviceNodeId, DeviceName, CriticalityLevel, CriticalityRules, ExposureLevel, PublicIP, OnboardingStatus, OSPlatform, DeviceType,
+          LogonUser, LogonSourceIP, LastActive, DeviceAlertCount, DeviceHighSevAlerts, UserAlertCount;
+  ExposureGraphEdges
+  | where SourceNodeId in ((CriticalDevices | project DeviceNodeId))
+  | where EdgeLabel has_any (AccessEdgeTerms) or tostring(TargetNodeCategories) contains "critical"
+  | join kind=inner CriticalDevices on $left.SourceNodeId == $right.DeviceNodeId
+  | extend TargetIsCriticalAsset = tostring(TargetNodeCategories) contains "critical"
+  | extend TargetAsset = tostring(column_ifexists("TargetNodeName", TargetNodeId))
+  | summarize TotalEdges = count(), CriticalTargetCount = countif(TargetIsCriticalAsset == true), Relationships = make_set(EdgeLabel, 10),
+      TargetAssets = make_set(TargetAsset, 10), CriticalTargetAssets = make_set_if(TargetAsset, TargetIsCriticalAsset == true, 10),
+      CriticalityLevel = take_any(CriticalityLevel), CriticalityRules = take_any(CriticalityRules), LastActive = take_any(LastActive),
+      OSPlatform = take_any(OSPlatform), DeviceType = take_any(DeviceType), ExposureLevel = take_any(ExposureLevel), PublicIP = take_any(PublicIP),
+      LogonUser = take_any(LogonUser), LogonSourceIP = take_any(LogonSourceIP), DeviceAlertCount = toint(take_any(DeviceAlertCount)),
+      DeviceHighSevAlerts = toint(take_any(DeviceHighSevAlerts)), UserAlertCount = toint(take_any(UserAlertCount)), OnboardingStatus = take_any(OnboardingStatus)
+      by DeviceName
+  | extend RiskScore = min_of(coalesce(DeviceHighSevAlerts, 0) * 40, 120) + min_of(coalesce(DeviceAlertCount, 0) * 12, 60)
+      + min_of(coalesce(UserAlertCount, 0) * 8, 40) + iff(isnotempty(PublicIP), 35, 0) + iff(CriticalTargetCount > 0, 35, 0)
+      + min_of(coalesce(TotalEdges, 0) * 3, 45) + min_of(coalesce(CriticalityLevel, 0) * 10, 50)
+  | top topAssets by RiskScore desc
+  | extend DeviceName = tostring(split(DeviceName, ".")[0]), Relationship = strcat_array(Relationships, ", "),
+      TargetAssets = strcat_array(array_slice(TargetAssets, 0, 10), ","), CriticalTargetAssets = strcat_array(array_slice(CriticalTargetAssets, 0, 10), ",")
+  | project DeviceName, Relationship, TargetAssets, CriticalTargetAssets, CriticalTargetCount, TotalEdges, RiskScore, CriticalityLevel, CriticalityRules,
+      ExposureLevel, PublicIP, LastActive, OSPlatform, DeviceType, LogonUser, LogonSourceIP, DeviceAlertCount, DeviceHighSevAlerts, UserAlertCount, OnboardingStatus

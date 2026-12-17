@@ -1,0 +1,37 @@
+id: device_suspicious_processes
+title: Suspicious process executions on devices
+description: Process creations on the devices with suspicious-pattern flags (encoded/bypass script hosts, certutil/bitsadmin
+  downloads, Run-key writes, known tools, command lines over 500 characters, Office spawning script hosts), aggregated per
+  file, folder and account with sample command lines.
+scenarios:
+- device
+- incident
+entity_types:
+- device
+tables:
+- DeviceProcessEvents
+default_hours: 24
+max_hours: 168
+params:
+  device_names:
+    type: device[]
+    required: true
+kql: |-
+  DeviceProcessEvents
+  | where Timestamp between ({start} .. {end})
+  | where DeviceName has_any ({device_names})
+  | extend Cmd = tolower(ProcessCommandLine), Parent = tolower(InitiatingProcessFileName)
+  | extend Flag = case(
+      Cmd has_any ("powershell", "cmd", "wscript", "cscript") and Cmd has_any ("-enc", "-e ", "bypass", "hidden", "downloadstring", "invoke-expression", "iex"), "script host obfuscation",
+      Cmd has_any ("certutil", "bitsadmin") and Cmd has_any ("urlcache", "download", "transfer"), "download via LOLBin",
+      Cmd has "reg" and Cmd has "add" and Cmd has_any ("\\run", "\\runonce"), "run key write",
+      FileName in~ ("mimikatz.exe", "procdump.exe", "procdump64.exe", "psexec.exe", "psexesvc.exe", "rclone.exe", "anydesk.exe"), "known tool",
+      Cmd has "comsvcs.dll" and Cmd has "minidump", "lsass dump",
+      Parent in ("winword.exe", "excel.exe", "outlook.exe", "powerpnt.exe") and FileName in~ ("powershell.exe", "cmd.exe", "wscript.exe", "cscript.exe", "mshta.exe"), "office spawns script host",
+      strlen(ProcessCommandLine) > 500, "long command line",
+      "")
+  | summarize Executions = count(), Flagged = countif(Flag != ""), Flags = make_set_if(Flag, Flag != "", 5), Parents = make_set(InitiatingProcessFileName, 5),
+      SampleCommands = make_set_if(ProcessCommandLine, Flag != "", 5), First = min(Timestamp), Last = max(Timestamp), Sha256 = make_set(SHA256, 3)
+      by DeviceName, FileName, FolderPath, AccountName
+  | where Flagged > 0
+  | top 30 by Flagged

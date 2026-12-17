@@ -1,0 +1,53 @@
+id: network_internal_scanning
+title: Internal network scanning from a device
+description: 'Devices whose processes attempted connections to many private IPs or many ports within one hour (successful,
+  failed and aggregated attempts), per device and process with the peak hour. Matches host and port sweeps by discovery tools
+  or attackers; vulnerability scanners, monitoring servers and Defender device discovery (excluded by default) also sweep.
+  A lead, not a verdict.'
+scenarios:
+- network
+- hunting
+- device
+entity_types:
+- device
+tables:
+- DeviceNetworkEvents
+default_hours: 24
+max_hours: 720
+params:
+  devices:
+    type: device[]
+    required: false
+  exclude_processes:
+    type: text[]
+    required: false
+  min_hosts:
+    type: int
+    required: false
+    default: 30
+    min: 2
+    max: 10000
+  min_ports:
+    type: int
+    required: false
+    default: 20
+    min: 2
+    max: 65535
+kql: |-
+  DeviceNetworkEvents
+  | where Timestamp between ({start} .. {end})
+  | where ActionType in ("ConnectionSuccess", "ConnectionFailed", "ConnectionAttempt", "ConnectionRequest", "ConnectionSuccessAggregatedReport", "ConnectionFailedAggregatedReport")
+  | where array_length({devices}) == 0 or DeviceName in~ ({devices})
+  | where array_length({exclude_processes}) == 0 or InitiatingProcessFileName !in~ ({exclude_processes})
+  | where tolower(InitiatingProcessFileName) !in ("sensendr.exe", "mssense.exe")
+  | where isnotnull(parse_ipv4(RemoteIP)) and ipv4_is_private(RemoteIP) and RemoteIP !endswith ".255" and RemoteIP != LocalIP
+  | extend Failed = ActionType in ("ConnectionFailed", "ConnectionFailedAggregatedReport", "ConnectionAttempt", "ConnectionRequest")
+  | summarize Hosts = dcount(RemoteIP), Ports = dcount(RemotePort), Attempts = count(), FailedShare = round(100.0 * countif(Failed) / count(), 0),
+      TopPorts = make_set(RemotePort, 10), Accounts = make_set(InitiatingProcessAccountName, 3), Cmd = take_any(substring(InitiatingProcessCommandLine, 0, 200))
+      by DeviceName, Process = tolower(InitiatingProcessFileName), Hour = bin(Timestamp, 1h)
+  | where Hosts >= {min_hosts} or Ports >= {min_ports}
+  | summarize FlaggedHours = count(), PeakHosts = max(Hosts), PeakPorts = max(Ports), arg_max(Hosts, Hour, FailedShare, TopPorts, Accounts, Cmd), First = min(Hour), Last = max(Hour)
+      by DeviceName, Process
+  | project DeviceName, Process, FlaggedHours, PeakHosts, PeakPorts, PeakHour = Hour, PeakFailedPercent = FailedShare, PeakTopPorts = TopPorts, Accounts, SampleCommand = Cmd, First, Last
+  | order by PeakHosts desc, PeakPorts desc
+  | take 200

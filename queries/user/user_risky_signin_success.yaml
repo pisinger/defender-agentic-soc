@@ -1,0 +1,39 @@
+id: user_risky_signin_success
+title: Risky sign-ins that still succeeded
+description: Successful Entra sign-ins rated medium or high risk at sign-in or aggregated, with risk event types, risk
+  state, Conditional Access result and whether only one factor was used. Single-factor success at high risk is the strongest
+  lead; remediated or dismissed risk states lower priority.
+scenarios:
+- user
+- hunting
+entity_types:
+- user
+- ip
+tables:
+- EntraIdSignInEvents
+default_hours: 168
+max_hours: 720
+params:
+  upns:
+    type: upn[]
+    required: false
+  min_risk:
+    type: int
+    required: false
+    default: 50
+    min: 10
+    max: 100
+kql: |-
+  EntraIdSignInEvents
+  | where Timestamp between ({start} .. {end})
+  | where array_length({upns}) == 0 or AccountUpn in~ ({upns})
+  | where ErrorCode == 0
+  | where RiskLevelDuringSignIn >= {min_risk} or RiskLevelAggregated >= {min_risk}
+  | extend Risk = max_of(RiskLevelDuringSignIn, RiskLevelAggregated)
+  | summarize SignIns = count(), MaxRisk = max(Risk), SingleFactor = countif(AuthenticationRequirement =~ "singleFactorAuthentication"),
+      RiskEventTypes = make_set(RiskEventTypes, 10), RiskStates = make_set(RiskState, 5), CaStatus = make_set(ConditionalAccessStatus, 3),
+      Apps = make_set(Application, 5), Countries = make_set(Country, 5), Managed = make_set(IsManaged, 2),
+      UserAgents = make_set(substring(UserAgent, 0, 120), 3), FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+      by AccountUpn, IPAddress
+  | order by MaxRisk desc, SingleFactor desc, SignIns desc
+  | take 200

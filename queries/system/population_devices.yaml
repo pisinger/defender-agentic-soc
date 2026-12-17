@@ -1,0 +1,19 @@
+id: population_devices
+title: Active devices (population for never-alerted)
+description: 'Devices with DeviceInfo records in the window, as entity keys with device type and exposure: the population
+  the server compares with the alert history to find never-alerted devices.'
+scenarios:
+- inventory
+entity_types:
+- device
+tables:
+- DeviceInfo
+default_hours: 168
+max_hours: 720
+params: {}
+kql: |-
+  DeviceInfo
+  | where Timestamp between ({start} .. {end})
+  | summarize arg_max(Timestamp, DeviceType, ExposureLevel, OSPlatform) by DeviceName
+  | project Key = strcat("device:", tolower(tostring(split(DeviceName, ".")[0]))), DeviceType, ExposureLevel, OSPlatform
+  | take 1000

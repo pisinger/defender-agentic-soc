@@ -1,0 +1,98 @@
+id: exposure_privileged_group_changes
+title: Membership changes in highly privileged groups and roles
+description: Entra ID group and directory role membership changes (CloudAppEvents) and on-premises Active Directory group
+  changes (IdentityDirectoryEvents) where the group or role is well-known privileged, critical in the Exposure Graph, or
+  listed in extra_groups. Shows who was added or removed, by whom, and the criticality of the changed identity. A system or
+  PIM actor usually means a PIM activation; a direct human change to a Tier-0 group is the lead to verify.
+scenarios:
+- exposure
+- hunting
+- user
+entity_types:
+- user
+tables:
+- CloudAppEvents
+- IdentityDirectoryEvents
+- ExposureGraphNodes
+default_hours: 168
+max_hours: 720
+params:
+  upns:
+    type: upn[]
+    required: false
+  extra_groups:
+    type: text[]
+    required: false
+  max_criticality:
+    type: int
+    required: false
+    default: 1
+    min: 0
+    max: 3
+kql: |-
+  let PrivilegedNames = dynamic(["Domain Admins", "Enterprise Admins", "Schema Admins", "Administrators", "Account Operators",
+      "Backup Operators", "Server Operators", "Print Operators", "DnsAdmins", "Group Policy Creator Owners", "Enterprise Key Admins",
+      "Key Admins", "Cert Publishers", "Domain Controllers", "Read-only Domain Controllers", "Exchange Windows Permissions",
+      "Organization Management", "Remote Desktop Users", "Hyper-V Administrators",
+      "Global Administrator", "Company Administrator", "Privileged Role Administrator", "Privileged Authentication Administrator",
+      "Security Administrator", "Application Administrator", "Cloud Application Administrator", "User Administrator",
+      "Authentication Administrator", "Authentication Policy Administrator", "Conditional Access Administrator",
+      "Hybrid Identity Administrator", "Exchange Administrator", "SharePoint Administrator", "Intune Administrator",
+      "Groups Administrator", "Helpdesk Administrator", "Domain Name Administrator", "External Identity Provider Administrator",
+      "Partner Tier2 Support", "Directory Synchronization Accounts", "Directory Writers", "Lifecycle Workflows Administrator"]);
+  let ExtraGroups = {extra_groups};
+  let MaxCrit = {max_criticality};
+  let Crit = ExposureGraphNodes
+      | where NodeLabel in ("group", "user")
+      | extend CritLevel = toint(NodeProperties.rawData.criticalityLevel.criticalityLevel),
+          CritRules = tostring(NodeProperties.rawData.criticalityLevel.ruleNames),
+          Upn = tolower(tostring(NodeProperties.rawData.accountUpn)), AadId = tostring(NodeProperties.rawData.aadId),
+          SamName = tostring(NodeProperties.rawData.adSamAccountName);
+  let CriticalGroups = Crit
+      | where NodeLabel == "group" and CritLevel <= MaxCrit
+      | mv-expand GroupKey = pack_array(tolower(NodeName), tolower(SamName), tolower(AadId)) to typeof(string)
+      | where isnotempty(GroupKey)
+      | summarize GroupCriticality = min(CritLevel), GroupCritRules = take_any(CritRules) by GroupKey;
+  let UserCrit = Crit
+      | where NodeLabel == "user" and isnotempty(Upn)
+      | summarize TargetCriticality = min(CritLevel), TargetCritRules = take_any(CritRules) by TargetUpn = Upn;
+  let EntraChanges = CloudAppEvents
+      | where Timestamp between ({start} .. {end})
+      | where ActionType in ("Add member to group.", "Remove member from group.", "Add eligible member to group.",
+          "Remove eligible member from group.", "Add owner to group.", "Remove owner from group.", "Add member to role.",
+          "Remove member from role.", "Add eligible member to role.", "Remove eligible member from role.")
+      | extend R = parse_json(RawEventData)
+      | mv-apply m = R.ModifiedProperties on (summarize Props = make_bag(bag_pack(tostring(m.Name), coalesce(tostring(m.NewValue), tostring(m.OldValue)))))
+      | mv-apply t = R.Target on (summarize TargetUpnRaw = take_anyif(tostring(t.ID), toint(t.Type) == 5))
+      | extend IsRole = ActionType has "role"
+      | extend PrivilegedObject = iff(IsRole, tostring(Props["Role.DisplayName"]), tostring(Props["Group.DisplayName"])),
+          ObjectKey = iff(IsRole, tostring(Props["Role.ObjectID"]), tostring(Props["Group.ObjectID"]))
+      | project Timestamp, Source = "Entra ID", ActionType, ObjectType = iff(IsRole, "directory role", "Entra group"),
+          PrivilegedObject, ObjectKey = tolower(ObjectKey), TargetUpn = tolower(TargetUpnRaw), TargetName = TargetUpnRaw,
+          Actor = coalesce(AccountDisplayName, tostring(R.UserId)), ActorKind = iff(toint(R.UserType) == 4, "system/PIM", "user"),
+          IPAddress, Result = tostring(R.ResultStatus);
+  let AdChanges = IdentityDirectoryEvents
+      | where Timestamp between ({start} .. {end})
+      | where ActionType == "Group Membership changed"
+      | extend ToGroup = tostring(AdditionalFields["TO.GROUP"]), FromGroup = tostring(AdditionalFields["FROM.GROUP"])
+      | project Timestamp, Source = "Active Directory", ActionType = iff(isnotempty(ToGroup), "Added to AD group", "Removed from AD group"),
+          ObjectType = "AD group", PrivilegedObject = coalesce(ToGroup, FromGroup), ObjectKey = "", TargetUpn = tolower(TargetAccountUpn),
+          TargetName = coalesce(TargetAccountUpn, TargetAccountDisplayName), Actor = coalesce(AccountUpn, AccountName, AccountDisplayName),
+          ActorKind = "user", IPAddress, Result = "";
+  union EntraChanges, AdChanges
+  | where isnotempty(PrivilegedObject)
+  | where array_length({upns}) == 0 or TargetUpn in~ ({upns})
+  | extend NameKey = tolower(PrivilegedObject)
+  | join kind=leftouter (CriticalGroups | project NameKey = GroupKey, GroupCriticality, GroupCritRules) on NameKey
+  | join kind=leftouter (CriticalGroups | project ObjectKey = GroupKey, GroupCriticalityById = GroupCriticality) on ObjectKey
+  | extend WellKnown = PrivilegedObject in~ (PrivilegedNames), Extra = PrivilegedObject in~ (ExtraGroups),
+      GraphCritical = isnotnull(GroupCriticality) or isnotnull(GroupCriticalityById)
+  | where WellKnown or Extra or GraphCritical
+  | join kind=leftouter UserCrit on TargetUpn
+  | extend MatchReason = strcat_array(set_difference(pack_array(iff(WellKnown, "well-known privileged", ""),
+      iff(GraphCritical, "Exposure Graph critical", ""), iff(Extra, "extra_groups", "")), dynamic([""])), ", ")
+  | project Timestamp, Source, ActionType, ObjectType, PrivilegedObject = substring(PrivilegedObject, 0, 120), MatchReason,
+      ObjectCriticality = coalesce(GroupCriticality, GroupCriticalityById), TargetIdentity = TargetName, TargetCriticality,
+      TargetCritRules = substring(TargetCritRules, 0, 200), Actor, ActorKind, IPAddress, Result
+  | order by Timestamp desc
+  | take 300

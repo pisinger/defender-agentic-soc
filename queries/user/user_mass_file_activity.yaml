@@ -1,0 +1,63 @@
+id: user_mass_file_activity
+title: Mass file download or sharing in SharePoint and OneDrive
+description: Accounts whose daily file downloads, syncs or sharing-link creation in SharePoint Online and OneDrive exceed
+  their own baseline by the given factor, or that had no such activity in the baseline. Anonymous and external sharing are
+  counted separately. A burst is an exfiltration lead; backups, migrations and sync clients explain many.
+scenarios:
+- user
+- hunting
+entity_types:
+- user
+- ip
+tables:
+- CloudAppEvents
+default_hours: 24
+max_hours: 720
+params:
+  upns:
+    type: upn[]
+    required: false
+  baseline_days:
+    type: int
+    required: false
+    default: 14
+    min: 1
+    max: 23
+  min_events:
+    type: int
+    required: false
+    default: 50
+    min: 5
+    max: 100000
+  factor:
+    type: int
+    required: false
+    default: 5
+    min: 2
+    max: 100
+kql: |-
+  let ev = materialize(CloudAppEvents
+      | where Timestamp between (({start} - {baseline_days} * 1d) .. {end})
+      | where Application in ("Microsoft SharePoint Online", "Microsoft OneDrive for Business")
+      | where ActionType in ("FileDownloaded", "FileSyncDownloadedFull", "FileSyncDownloadedPartial", "AnonymousLinkCreated", "AnonymousLinkUsed",
+          "SharingInvitationCreated", "SharingSet", "CompanyLinkCreated", "SecureLinkCreated", "AddedToSecureLink")
+      | extend Upn = tostring(RawEventData.UserId)
+      | where array_length({upns}) == 0 or Upn in~ ({upns})
+      | extend Kind = iff(ActionType startswith "File", "download", "share")
+      | project Timestamp, Upn, AccountObjectId, Kind, ActionType, ObjectName, Site = tostring(RawEventData.SiteUrl), IPAddress, CountryCode,
+          IsExternalUser, Anonymous = ActionType startswith "Anonymous");
+  let baseline = ev
+      | where Timestamp < {start}
+      | summarize BaseDaily = count() / todouble({baseline_days}) by Upn, Kind;
+  ev
+  | where Timestamp >= {start}
+  | summarize Events = count(), Files = dcount(ObjectName), Sites = make_set(substring(Site, 0, 150), 5), AnonymousLinks = countif(Anonymous),
+      Operations = make_set(ActionType, 6), Ips = make_set(IPAddress, 5), Countries = make_set(CountryCode, 5), AccountObjectId = take_any(AccountObjectId),
+      First = min(Timestamp), Last = max(Timestamp) by Upn, Kind, Day = bin(Timestamp, 1d)
+  | join kind=leftouter baseline on Upn, Kind
+  | project-away Upn1, Kind1
+  | extend BaseDaily = round(coalesce(BaseDaily, 0.0), 1)
+  | extend Ratio = round(Events / max_of(BaseDaily, 1.0), 1)
+  | where Events >= {min_events} and (BaseDaily == 0 or Ratio >= {factor})
+  | order by Ratio desc, Events desc
+  | take 200

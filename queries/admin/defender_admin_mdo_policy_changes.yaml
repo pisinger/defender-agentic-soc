@@ -1,0 +1,40 @@
+id: defender_admin_mdo_policy_changes
+title: Defender for Office 365 and EOP policy changes
+description: Exchange admin cmdlets that change anti-phishing, anti-malware, Safe Links, Safe Attachments, anti-spam, Tenant
+  Allow/Block List, quarantine, preset policies, connectors, mail flow rules and the admin audit configuration, with parameters.
+  Parameters are the full setting set with no old value; IPAddress is the Exchange front end. Adapted from pisinger/hunting
+  defender-admin-audit-hunting.md (query 13).
+scenarios:
+- admin-audit
+entity_types: []
+tables:
+- CloudAppEvents
+- IdentityInfo
+default_hours: 168
+max_hours: 720
+params: {}
+kql: |-
+  let mdoObjects = @"(AntiPhish|MalwareFilter|SafeLinks|SafeAttachment|HostedContentFilter|HostedOutboundSpamFilter|HostedConnectionFilter|TenantAllowBlockList|QuarantinePolicy|PhishSimOverride|SecOpsOverride|AtpPolicyForO365|ATPProtectionPolicyRule|EOPProtectionPolicyRule|ATPBuiltInProtectionRule|ReportSubmission|TeamsProtectionPolicy|AdvancedDelivery|DkimSigningConfig|AdminAuditLogConfig|TransportRule|InboundConnector|OutboundConnector)";
+  let names = IdentityInfo
+      | where Timestamp between (({end} - 30d) .. {end})
+      | summarize arg_max(Timestamp, AccountDisplayName, AccountUpn) by AccountObjectId;
+  CloudAppEvents
+  | where Timestamp between ({start} .. {end})
+  | where Application == "Microsoft Exchange Online"
+  | where ActionType matches regex strcat(@"^(Set|New|Remove|Enable|Disable)-", mdoObjects)
+  | extend R = parse_json(RawEventData)
+  | extend UserId = tostring(R.UserId)
+  | extend ActorObjectId = coalesce(AccountObjectId, extract(@"/([0-9a-f]{{8}}-[0-9a-f-]{{27}})$", 1, UserId))
+  | join kind=leftouter names on $left.ActorObjectId == $right.AccountObjectId
+  | mv-apply p = R.Parameters on (summarize Params = make_bag(bag_pack(tostring(p.Name), tostring(p.Value))))
+  | extend Actor = coalesce(tolower(AccountUpn), tolower(iff(UserId contains "@", UserId, "")), AccountDisplayName, AccountDisplayName1,
+      iff(UserId startswith "NT SERVICE", UserId, ""), ActorObjectId, UserId)
+  | where not(
+      ActionType == "Set-AdminAuditLogConfig"
+      and tostring(R.ClientIP) startswith "[::1]"
+      and tostring(Params.AdminAuditLogEnabled) == "True"
+      and tostring(Params.Identity) contains "Microsoft Exchange Hosted Organizations"
+      and array_length(set_difference(bag_keys(Params), dynamic(["DomainController", "IgnoreDehydratedFlag", "Identity", "AdminAuditLogEnabled"]))) == 0)
+  | project Timestamp, Cmdlet = ActionType, Object = coalesce(tostring(R.ObjectId), tostring(Params.Identity)), Actor,
+      Result = tostring(R.ResultStatus), Parameters = substring(tostring(Params), 0, 1500)
+  | order by Timestamp desc

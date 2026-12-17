@@ -1,0 +1,31 @@
+id: inventory_exposed_services
+title: Listening services per port and protocol
+description: 'Ports that devices listen on (non-loopback), with the number of devices, how many of them are internet-facing,
+  and the listening processes: which services (RDP, SMB, SSH, web servers) run where exploit campaigns aim.'
+scenarios:
+- inventory
+- hunting
+entity_types:
+- device
+tables:
+- DeviceNetworkEvents
+- DeviceInfo
+default_hours: 168
+max_hours: 720
+footprint: exposed_service
+params: {}
+kql: |-
+  let facing = DeviceInfo
+      | where Timestamp between ({start} .. {end})
+      | summarize arg_max(Timestamp, IsInternetFacing, DeviceType) by DeviceId;
+  DeviceNetworkEvents
+  | where Timestamp between ({start} .. {end})
+  | where ActionType == "ListeningConnectionCreated"
+  | where LocalIP !in ("127.0.0.1", "::1") and isnotempty(LocalPort)
+  | summarize by DeviceId, LocalPort, Protocol, InitiatingProcessFileName
+  | join kind=leftouter facing on DeviceId
+  | summarize Devices = dcount(DeviceId), InternetFacing = dcountif(DeviceId, IsInternetFacing == true), Processes = make_set(tolower(InitiatingProcessFileName), 5)
+      by Category = "exposed_service", Name = strcat(Protocol, "/", tostring(LocalPort)), Version = "", DeviceType
+  | extend Detail = strcat("internet-facing devices: ", InternetFacing, "; processes: ", strcat_array(Processes, ","))
+  | sort by InternetFacing desc, Devices desc
+  | take 200

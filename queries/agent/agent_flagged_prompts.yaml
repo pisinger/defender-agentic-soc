@@ -1,0 +1,32 @@
+id: agent_flagged_prompts
+title: Prompts the content filter flagged
+description: 'One row per flagged prompt to the agents: content-filter categories that fired (jailbreak, hate, defender_for_ai,
+  ...), blocked, caller, IP/ISP and conversation ID. (Q47)'
+scenarios:
+- agent
+entity_types:
+- agent
+tables:
+- CloudAppEvents
+default_hours: 168
+max_hours: 720
+params:
+  agents:
+    type: agent[]
+    required: true
+kql: |-
+  CloudAppEvents
+  | where Timestamp between ({start} .. {end})
+  | where ActionType == "InvokeAgent"
+  | extend R = parse_json(RawEventData)
+  | where tostring(R.TargetAgentName) in~ ({agents})
+  | extend CF = parse_json(tostring(R.ErrorMessage))
+  | mv-expand CF
+  | extend Res = CF.content_filter_results
+  | mv-apply Category = bag_keys(Res) to typeof(string) on (
+      where tobool(Res[Category].filtered) or tobool(Res[Category].detected) | summarize Categories = make_set(Category))
+  | where array_length(Categories) > 0
+  | project Timestamp, Caller = tostring(R.UserId), Target = tostring(R.TargetAgentName), Blocked = tobool(CF.blocked),
+      Categories, ConversationId = tostring(R.ConversationId), IPAddress, ISP
+  | order by Timestamp desc
+  | take 50

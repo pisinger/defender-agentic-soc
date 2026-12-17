@@ -1,0 +1,65 @@
+id: cloud_azure_security_control_impairment
+title: Azure changes that weaken logging, Defender for Cloud or governance controls
+description: 'Azure control-plane operations (CloudAuditEvents) that remove or weaken security controls: diagnostic setting,
+  activity log alert, flow log, Log Analytics workspace or Sentinel data connector deletion, Defender for Cloud plan deletion
+  or downgrade to Free, security contact deletion, resource lock deletion, policy assignment deletion and new policy exemptions.
+  One row per control type, caller and subscription: operation and failure counts, targets, resource groups, caller IPs, first
+  and last time and a request excerpt (for plans: the requested pricingTier). Failed attempts are kept. Teardown of lab resources looks the same; a lead, not
+  a verdict. Optional subscription_ids scope.'
+scenarios:
+- cloud
+- hunting
+entity_types:
+- cloud
+- user
+tables:
+- CloudAuditEvents
+default_hours: 168
+max_hours: 720
+params:
+  subscription_ids:
+    type: guid[]
+    required: false
+  top:
+    type: int
+    required: false
+    default: 200
+    min: 1
+    max: 500
+kql: |-
+  let Ops = dynamic(["microsoft.insights/diagnosticsettings/delete", "microsoft.insights/activitylogalerts/delete", "microsoft.network/networkwatchers/flowlogs/delete",
+      "microsoft.operationalinsights/workspaces/delete", "microsoft.securityinsights/dataconnectors/delete", "microsoft.security/pricings/delete",
+      "microsoft.security/pricings/write", "microsoft.security/securitycontacts/delete", "microsoft.authorization/locks/delete",
+      "microsoft.authorization/policyassignments/delete", "microsoft.authorization/policyexemptions/write"]);
+  CloudAuditEvents
+  | where Timestamp between ({start} .. {end})
+  | where OperationName has_any ("diagnosticSettings", "activityLogAlerts", "flowLogs", "workspaces", "dataConnectors", "pricings", "securityContacts", "locks",
+      "policyAssignments", "policyExemptions")
+  | extend Op = tolower(OperationName)
+  | where Op in (Ops)
+  | extend SubscriptionId = tolower(tostring(RawEventData.subscriptionId))
+  | where array_length({subscription_ids}) == 0 or SubscriptionId in~ ({subscription_ids})
+  | extend OpId = coalesce(tostring(RawEventData.operationId), ReportId), Status = tostring(RawEventData.status), Phase = tostring(RawEventData.eventName),
+      P = parse_json(tostring(RawEventData.properties)), Claims = parse_json(tostring(RawEventData.claims))
+  | extend Request = tostring(P.requestbody),
+      CallerUpn = tostring(Claims["http://schemas.xmlsoap.org/ws/2005/05/identity/claims/upn"]), CallerMi = extract(@"([^/]+)$", 1, tostring(Claims.xms_mirid)),
+      CallerAppId = tostring(Claims.appid)
+  | summarize Timestamp = min(Timestamp), Request = take_anyif(Request, isnotempty(Request)), FinalStatus = take_anyif(Status, Phase == "EndRequest"),
+      CallerUpn = take_anyif(CallerUpn, isnotempty(CallerUpn)), CallerMi = take_anyif(CallerMi, isnotempty(CallerMi)), CallerAppId = take_anyif(CallerAppId, isnotempty(CallerAppId)),
+      CallerObjectId = take_anyif(Account, isnotempty(Account)), IPAddress = take_anyif(IPAddress, isnotempty(IPAddress)), AzureResourceId = take_any(AzureResourceId),
+      SubscriptionId = take_any(SubscriptionId)
+      by OpId, Op
+  | extend PricingTier = tostring(parse_json(Request).properties.pricingTier)
+  | where Op != "microsoft.security/pricings/write" or PricingTier =~ "Free"
+  | extend Control = case(Op has "diagnosticsettings", "Diagnostic setting deleted", Op has "activitylogalerts", "Activity log alert deleted",
+      Op has "flowlogs", "Flow log deleted", Op has "operationalinsights", "Log Analytics workspace deleted", Op has "securityinsights", "Sentinel data connector deleted",
+      Op has "pricings", "Defender for Cloud plan removed or set to Free", Op has "securitycontacts", "Security contact deleted", Op has "locks", "Resource lock deleted",
+      Op has "policyassignments", "Policy assignment deleted", "Policy exemption created or changed")
+  | extend Caller = coalesce(CallerUpn, CallerMi, CallerAppId, CallerObjectId), CallerKind = case(isnotempty(CallerUpn), "user", isnotempty(CallerMi), "managed identity", "app"),
+      Target = extract(@"(?i)/providers/(.+)$", 1, AzureResourceId), ResourceGroup = extract(@"(?i)/resourcegroups/([^/]+)", 1, AzureResourceId)
+  | summarize Operations = count(), Failed = countif(FinalStatus == "Failed"), Targets = make_set(Target, 10), ResourceGroups = make_set_if(ResourceGroup, isnotempty(ResourceGroup), 10),
+      CallerIPs = make_set_if(IPAddress, isnotempty(IPAddress), 5), PricingTiers = make_set_if(PricingTier, isnotempty(PricingTier)),
+      RequestExcerpt = take_anyif(substring(Request, 0, 300), isnotempty(Request)), First = min(Timestamp), Last = max(Timestamp)
+      by Control, Caller, CallerKind, SubscriptionId
+  | sort by Last desc
+  | take {top}

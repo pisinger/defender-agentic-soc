@@ -1,0 +1,51 @@
+id: defender_admin_response_actions
+title: Device response actions and live response by actor
+description: Isolation, release, live response, investigation packages, AV scans, app restriction, quarantine, file download
+  and offboarding per actor with devices and analyst comments. Misuse hunting, not configuration drift. Adapted from pisinger/hunting
+  defender-admin-audit-hunting.md (query 10).
+scenarios:
+- admin-audit
+entity_types: []
+tables:
+- CloudAppEvents
+- IdentityInfo
+default_hours: 168
+max_hours: 720
+params: {}
+kql: |-
+  let identities = IdentityInfo
+      | where Timestamp between (({end} - 30d) .. {end})
+      | summarize arg_max(Timestamp, AccountUpn, AccountDisplayName) by AccountObjectId
+      | project IdentityObjectId = AccountObjectId, IdentityUpn = AccountUpn, IdentityName = AccountDisplayName;
+  let admin = CloudAppEvents
+      | where Timestamp between ({start} .. {end})
+      | extend R = parse_json(RawEventData)
+      | extend Workload = tostring(R.Workload)
+      | where Workload in ("Microsoft365Defender", "MicrosoftDefenderForEndpoint", "MicrosoftDefenderExperts", "URBAC",
+          "MicrosoftDefenderForIdentity", "MicrosoftSecurityForAI")
+      | extend RawUser = tostring(R.UserId)
+      | extend ActorObjectId = coalesce(AccountObjectId, extract(@"/([0-9a-f]{{8}}-[0-9a-f-]{{27}})$", 1, RawUser),
+          extract(@"^([0-9a-f]{{8}}-[0-9a-f-]{{27}})$", 1, tostring(R.UserKey)))
+      | join kind=leftouter identities on $left.ActorObjectId == $right.IdentityObjectId
+      | extend ActorName = coalesce(AccountDisplayName, IdentityName, tostring(R.AppAccessContext.ClientAppName), RawUser, "(unknown)")
+      | extend ActorUpn = tolower(coalesce(iff(RawUser contains "@", RawUser, ""), IdentityUpn, iff(AccountId contains "@", AccountId, "")))
+      | extend Actor = coalesce(ActorUpn, ActorName)
+      | extend ActorKind = case(
+          ActorName startswith "API-App:" or ActorName startswith "Microsoft 365 Defender-" or ActorName =~ "system", "application",
+          toint(R.UserType) in (2, 7), "admin",
+          toint(R.UserType) in (5, 6), "application",
+          toint(R.UserType) == 4, "system",
+          toint(R.UserType) == 0, "user",
+          "other")
+      | extend Details = bag_remove_keys(R, dynamic(["CreationTime", "Id", "OrganizationId", "UserKey", "UserType", "Workload",
+          "RecordType", "ClientIP", "UserId", "Operation", "ActorContextId", "AppAccessContext"]))
+      | project Timestamp, ReportId, Workload, Operation = ActionType, Actor, ActorUpn, ActorName, ActorKind,
+          ActorObjectId, IPAddress, CountryCode, Details;
+  admin
+  | where Operation in ("IsolateDevice", "ReleaseFromIsolation", "RunLiveResponseSession", "RunLiveResponseApi", "LiveResponseGetFile",
+      "CollectInvestigationPackage", "RunAntiVirusScan", "RestrictAppExecution", "RemoveAppRestrictions", "StopAndQuarantineFile",
+      "DownloadFile", "LogsCollection", "DeviceOffBoarding")
+  | summarize Actions = count(), Devices = dcount(tostring(Details.DeviceName)), DeviceNames = make_set(tostring(Details.DeviceName), 5),
+      Comments = make_set(tostring(Details.ActionComment), 3), Commands = make_set(substring(tostring(Details.CommandsString), 0, 200), 3),
+      First = min(Timestamp), Last = max(Timestamp) by Actor, ActorKind, Operation
+  | order by Actions desc

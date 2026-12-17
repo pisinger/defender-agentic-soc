@@ -1,0 +1,22 @@
+id: alerts_overview
+title: Overview of many alerts
+description: Aggregates a large set of alerts by service source, detection source and category, with titles, severities, MITRE/ATLAS
+  techniques and first/last time. Use when an incident has dozens of alerts.
+scenarios:
+- incident
+entity_types:
+- alert
+tables:
+- AlertInfo
+default_hours: 720
+max_hours: 720
+params:
+  alert_ids:
+    type: alert_id[]
+    required: true
+kql: |-
+  AlertInfo
+  | where Timestamp between ({start} .. {end})
+  | where AlertId in ({alert_ids})
+  | summarize Alerts = count(), Titles = make_set(Title, 15), Severities = make_set(Severity), Techniques = make_set(AttackTechniques, 15),
+      First = min(Timestamp), Last = max(Timestamp) by ServiceSource, DetectionSource, Category

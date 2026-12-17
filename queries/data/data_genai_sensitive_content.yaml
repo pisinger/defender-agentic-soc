@@ -1,0 +1,61 @@
+id: data_genai_sensitive_content
+title: Sensitive content shared with AI apps (Microsoft Purview data security events)
+description: Microsoft Purview DataSecurityEvents for AI usage (risky prompts, sensitive responses, uploads or pastes to AI sites)
+  per user, AI app category and activity, with sensitive information type matches, labels and target domains, flagging app
+  categories the user did not use in the preceding baseline_days and non-Copilot AI apps. Needs Insider Risk Management or
+  DSPM for AI events; a prompt match is a classifier verdict, so read the activity before treating it as a data leak.
+scenarios:
+- data
+- user
+- hunting
+entity_types:
+- user
+- domain
+tables:
+- DataSecurityEvents
+default_hours: 168
+max_hours: 504
+params:
+  upns:
+    type: upn[]
+    required: false
+  baseline_days:
+    type: int
+    required: false
+    default: 9
+    min: 1
+    max: 9
+  min_events:
+    type: int
+    required: false
+    default: 1
+    min: 1
+    max: 100000
+kql: |-
+  let genai = dynamic(["chatgpt.com", "openai.com", "claude.ai", "anthropic.com", "gemini.google.com", "perplexity.ai", "poe.com", "deepseek.com",
+      "mistral.ai", "huggingface.co", "character.ai", "grok.com", "x.ai", "you.com", "copilot.microsoft.com", "qwen.ai", "kimi.com", "meta.ai"]);
+  let ev = materialize(DataSecurityEvents
+      | where Timestamp between (({start} - {baseline_days} * 1d) .. {end})
+      | where IrmActionCategory == "AIUsage" or isnotempty(RiskyAIUsageAppCategory) or Workload =~ "Copilot"
+          or ActionType has_any ("Copilot", "AI app", "generative AI", "GenAI") or TargetUrlDomain has_any (genai) or ExternalUrlDomains has_any (genai)
+      | where array_length({upns}) == 0 or AccountUpn in~ ({upns})
+      | extend App = coalesce(RiskyAIUsageAppCategory, TargetUrlDomain, ApplicationNames, Workload)
+      | project Timestamp, AccountUpn, AccountObjectId, Department, ActionType, App, TargetUrlDomain, SensitivityLabelId,
+          Sit = SensitiveInfoTypeInfo, IrmActionCategory, IPAddress);
+  let known = ev | where Timestamp < {start} | distinct AccountUpn, App;
+  ev
+  | where Timestamp >= {start}
+  | mv-apply s = iff(array_length(Sit) > 0, Sit, dynamic([{{}}])) to typeof(dynamic) on (
+      summarize SitMatches = sum(toint(s.Count)), SitIds = make_set_if(tostring(s.SensitiveInfoTypeId), isnotempty(tostring(s.SensitiveInfoTypeId)), 5),
+          ClassifierTypes = make_set_if(tostring(s.ClassifierType), isnotempty(tostring(s.ClassifierType)), 5))
+  | join kind=leftouter (known | extend Known = true) on AccountUpn, App
+  | summarize Events = count(), SensitiveMatches = sum(SitMatches), SitIds = make_set(SitIds, 10), ClassifierTypes = make_set(ClassifierTypes, 5),
+      Labels = make_set_if(SensitivityLabelId, isnotempty(SensitivityLabelId), 5), Domains = make_set_if(TargetUrlDomain, isnotempty(TargetUrlDomain), 5),
+      Ips = make_set(IPAddress, 5), KnownHits = countif(Known == true), Department = take_any(Department), AccountObjectId = take_any(AccountObjectId),
+      First = min(Timestamp), Last = max(Timestamp) by AccountUpn, App, ActionType
+  | where Events >= {min_events}
+  | extend NewApp = KnownHits == 0, NonCopilot = not(App startswith "Copilot.") and App !~ "Copilot"
+  | extend Score = iff(NonCopilot, 2, 0) + iff(NewApp, 1, 0) + iff(array_length(Labels) > 0, 1, 0) + iff(SensitiveMatches >= 10, 1, 0)
+  | project-away KnownHits
+  | order by Score desc, Events desc
+  | take 200

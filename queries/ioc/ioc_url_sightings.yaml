@@ -1,0 +1,73 @@
+id: ioc_url_sightings
+title: Sightings of full URLs in device, download, command-line, email and click tables
+description: One row per supplied URL, source table and entity (device, mailbox or user) with hit count, first and last time
+  and short context, plus per-URL totals. An observed URL matches when it contains the supplied URL (case-insensitive, trailing
+  slash ignored), so a URL without query string also finds its variants with parameters. Covers device connections, download
+  origin URLs, process command lines (download cradles), URLs in mail and Safe Links clicks. Device network events often record
+  only the host; use ioc_domain_sightings for host-level coverage. A hit on a shared hosting or cloud-storage URL needs corroboration.
+scenarios:
+- ioc
+- incident
+- hunting
+entity_types:
+- domain
+- device
+- user
+tables:
+- DeviceNetworkEvents
+- DeviceFileEvents
+- DeviceProcessEvents
+- EmailUrlInfo
+- EmailEvents
+- UrlClickEvents
+default_hours: 168
+max_hours: 720
+params:
+  urls:
+    type: url[]
+    required: true
+kql: |-
+  let urlList = toscalar(print v = {urls} | mv-expand v to typeof(string) | summarize make_set(trim_end("/", tolower(v))));
+  let hostList = toscalar(print v = {urls} | mv-expand v to typeof(string)
+      | summarize make_set(tolower(extract(@"^[A-Za-z][A-Za-z0-9+.-]*://(?:[^@/]*@)?([^/:?#\s\\]+)", 1, v))));
+  let sightings = union
+      (DeviceNetworkEvents
+      | where Timestamp between ({start} .. {end})
+      | where RemoteUrl has_any (hostList)
+      | project Timestamp, Observed = RemoteUrl, SourceTable = "DeviceNetworkEvents", EntityType = "device", Entity = DeviceName,
+          Context = strcat(ActionType, " ", RemoteIP, ":", RemotePort, " by ", InitiatingProcessFileName)),
+      (DeviceFileEvents
+      | where Timestamp between ({start} .. {end})
+      | where FileOriginUrl has_any (hostList) or FileOriginReferrerUrl has_any (hostList)
+      | project Timestamp, Observed = strcat(FileOriginUrl, " ", FileOriginReferrerUrl), SourceTable = "DeviceFileEvents", EntityType = "device",
+          Entity = DeviceName, Context = strcat("download ", FileName, " by ", InitiatingProcessFileName)),
+      (DeviceProcessEvents
+      | where Timestamp between ({start} .. {end})
+      | where ProcessCommandLine has_any (hostList)
+      | project Timestamp, Observed = ProcessCommandLine, SourceTable = "DeviceProcessEvents", EntityType = "device", Entity = DeviceName,
+          Context = strcat(FileName, " (parent ", InitiatingProcessFileName, ") as ", AccountName)),
+      (EmailUrlInfo
+      | where Timestamp between ({start} .. {end})
+      | where UrlDomain has_any (hostList)
+      | project Timestamp, NetworkMessageId, Observed = Url, UrlLocation
+      | join kind=inner (EmailEvents
+          | where Timestamp between ({start} .. {end})
+          | project NetworkMessageId, RecipientEmailAddress, EmailDirection, DeliveryAction) on NetworkMessageId
+      | project Timestamp, Observed, SourceTable = "EmailUrlInfo", EntityType = "mailbox", Entity = RecipientEmailAddress,
+          Context = strcat(EmailDirection, " mail, URL in ", UrlLocation, ", ", DeliveryAction)),
+      (UrlClickEvents
+      | where Timestamp between ({start} .. {end})
+      | where Url has_any (hostList)
+      | project Timestamp, Observed = Url, SourceTable = "UrlClickEvents", EntityType = "user", Entity = AccountUpn,
+          Context = strcat("click ", ActionType, " in ", Workload, iff(IsClickedThrough, ", clicked through", "")));
+  let s = materialize(sightings
+      | extend ObservedLower = tolower(Observed)
+      | mv-apply u = urlList to typeof(string) on (where ObservedLower contains u | top 1 by strlen(u) desc | project Indicator = u)
+      | extend Entity = iff(isempty(Entity), "(unknown)", Entity)
+      | summarize Hits = count(), FirstSeen = min(Timestamp), LastSeen = max(Timestamp), Observed = make_set(substring(Observed, 0, 200), 3),
+          Context = make_set(substring(Context, 0, 120), 5) by Indicator, SourceTable, EntityType, Entity);
+  s
+  | join kind=inner (s | summarize IndicatorHits = sum(Hits), IndicatorEntities = dcount(Entity), IndicatorTables = dcount(SourceTable) by Indicator) on Indicator
+  | project Indicator, IndicatorHits, IndicatorEntities, IndicatorTables, SourceTable, EntityType, Entity, Hits, FirstSeen, LastSeen, Observed, Context
+  | order by IndicatorHits desc, Indicator asc, Hits desc
+  | take 500

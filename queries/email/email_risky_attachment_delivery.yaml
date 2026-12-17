@@ -1,0 +1,56 @@
+id: email_risky_attachment_delivery
+title: Delivered attachments of file types favoured for initial access
+description: Inbound attachments that reached mailboxes and are HTML/SVG smuggling pages, disk images (ISO, IMG, VHD),
+  shortcuts and scripts (LNK, JS, VBS, HTA, WSF, PS1, BAT), OneNote, executables, Excel add-ins or archives, grouped by
+  hash with senders, recipients and threat verdicts. Archives rank below active content; first-contact senders and multiple
+  recipients raise priority. Legitimate HTML receipts and zipped reports are common, so check sender and verdict.
+scenarios:
+- email
+- hunting
+entity_types:
+- file
+- user
+- domain
+tables:
+- EmailAttachmentInfo
+- EmailEvents
+default_hours: 168
+max_hours: 720
+params:
+  upns:
+    type: upn[]
+    required: false
+kql: |-
+  let active = dynamic(["htm", "html", "shtml", "xhtml", "svg", "iso", "img", "vhd", "vhdx", "lnk", "js", "jse", "vbs", "vbe", "hta", "wsf",
+      "wsh", "ps1", "bat", "cmd", "scr", "exe", "msi", "dll", "cpl", "jar", "one", "onepkg", "xll", "iqy", "slk", "chm", "url", "library-ms",
+      "search-ms", "appx", "msix", "reg", "pif", "com"]);
+  let archives = dynamic(["zip", "rar", "7z", "gz", "tar", "cab", "ace", "arj", "z", "tgz", "xz", "bz2", "zipx"]);
+  let att = EmailAttachmentInfo
+      | where Timestamp between ({start} .. {end})
+      | where array_length({upns}) == 0 or RecipientEmailAddress in~ ({upns})
+      | extend Ext = tolower(trim_start(@"\.", coalesce(FileExtension, extract(@"\.([A-Za-z0-9-]{{1,12}})$", 1, FileName))))
+      | extend Ft = tolower(FileType)
+      | extend Class = case(Ext in (active) or Ft has_any ("html", "svg", "iso", "lnk", "onenote", "javascript", "vbscript", "pe", "msi"), "ActiveContent",
+          Ext in (archives) or Ft has_any ("zip", "rar", "7z", "gzip", "cab"), "Archive", "")
+      | where isnotempty(Class)
+      | extend DoubleExt = FileName matches regex @"(?i)\.(pdf|docx?|xlsx?|jpe?g|png|txt)\.[a-z0-9]{{2,5}}$"
+      | project NetworkMessageId, RecipientEmailAddress, FileName, Ext, FileType, SHA256, FileSize, Class, DoubleExt, AttThreat = ThreatTypes;
+  let mail = EmailEvents
+      | where Timestamp between ({start} .. {end})
+      | where EmailDirection == "Inbound"
+      | where NetworkMessageId in ((att | distinct NetworkMessageId))
+      | project NetworkMessageId, RecipientEmailAddress, SenderFromAddress, SenderFromDomain, DeliveryAction, LatestDeliveryLocation,
+          IsFirstContact, Subject, MailThreat = coalesce(ThreatTypes, OriginalThreatTypes);
+  att
+  | join kind=inner mail on NetworkMessageId, RecipientEmailAddress
+  | where DeliveryAction in ("Delivered", "Junked")
+  | summarize Recipients = dcount(RecipientEmailAddress), Messages = dcount(NetworkMessageId), FileNames = make_set(substring(FileName, 0, 120), 5),
+      Extensions = make_set(Ext, 5), FileTypes = make_set(FileType, 3), Senders = make_set(SenderFromAddress, 5), SenderDomains = dcount(SenderFromDomain),
+      FirstContact = countif(IsFirstContact), DoubleExtension = countif(DoubleExt), Threats = make_set_if(coalesce(AttThreat, MailThreat), isnotempty(coalesce(AttThreat, MailThreat)), 3),
+      LatestLocations = make_set(LatestDeliveryLocation, 3), SampleRecipients = make_set(RecipientEmailAddress, 5),
+      SampleSubjects = make_set(substring(Subject, 0, 120), 3), MaxSize = max(FileSize)
+      by SHA256, Class
+  | extend Score = iff(Class == "ActiveContent", 2, 0) + iff(DoubleExtension > 0, 2, 0) + iff(FirstContact > 0, 1, 0)
+      + iff(array_length(Threats) > 0, 2, 0) + iff(Recipients >= 5, 1, 0)
+  | order by Score desc, Recipients desc
+  | take 200

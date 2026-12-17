@@ -1,0 +1,33 @@
+id: agent_profile
+title: AI agent profile, exposure and risk
+description: 'Latest AgentsInfo row per agent: platform, published/lifecycle status, Entra agent ID, availability, owners,
+  permissions, tools, MCP servers, endpoints, declared capabilities, and active risk indicators. Check the tenant schema
+  inventory before free-form queries. (Q29 + posture)'
+scenarios:
+- agent
+- incident
+entity_types:
+- agent
+tables:
+- AgentsInfo
+default_hours: 720
+max_hours: 720
+params:
+  agents:
+    type: agent[]
+    required: true
+kql: |-
+  AgentsInfo
+  | where Timestamp between ({start} .. {end})
+  | where Name in~ ({agents}) or AgentId in ({agents}) or EntraAgentID in ({agents})
+  | summarize arg_max(Timestamp, *) by AgentId
+  | extend RI = iff(array_length(bag_keys(RiskIndicators)) == 0, dynamic({{"none": {{}}}}), RiskIndicators)
+  | mv-expand RI
+  | extend RiskKey = tostring(bag_keys(RI)[0])
+  | summarize ActiveRisk = make_set_if(strcat(tostring(RI[RiskKey]["title"]), " (", tostring(RI[RiskKey]["severity"]), ")"),
+          tobool(RI[RiskKey]["isActive"]), 8),
+      Availability = take_any(Availability), Owners = take_any(Owners),
+      Permissions = take_any(Permissions), ToolsAuthenticationType = take_any(ToolsAuthenticationType),
+      DeclaredTools = take_any(DeclaredTools), McpServers = take_any(McpServers),
+      Capabilities = take_any(Capabilities), Endpoints = take_any(Endpoints)
+      by AgentId, AgentName = Name, Platform, PublishedStatus, LifecycleStatus, EntraAgentId = EntraAgentID

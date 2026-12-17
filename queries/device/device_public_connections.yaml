@@ -1,0 +1,30 @@
+id: device_public_connections
+title: Public network connections of devices
+description: Successful connections from the devices to public IPs, per remote IP, port and URL, with initiating processes
+  and first/last time. Returns the top 40 groups plus TotalGroups and QueryTruncated fields to expose omitted groups.
+scenarios:
+- device
+- incident
+entity_types:
+- device
+tables:
+- DeviceNetworkEvents
+default_hours: 24
+max_hours: 168
+params:
+  device_names:
+    type: device[]
+    required: true
+kql: |-
+  let connection_groups = materialize(
+      DeviceNetworkEvents
+      | where Timestamp >= {start} and Timestamp < {end}
+      | where DeviceName has_any ({device_names})
+      | where ActionType == "ConnectionSuccess" and RemoteIPType != "Private"
+      | summarize Connections = count(), Processes = make_set(InitiatingProcessFileName, 10), First = min(Timestamp), Last = max(Timestamp)
+          by DeviceName, RemoteIP, RemotePort, RemoteUrl
+  );
+  let total_groups = toscalar(connection_groups | summarize count());
+  connection_groups
+  | top 40 by Connections
+  | extend TotalGroups = total_groups, QueryTruncated = total_groups > 40

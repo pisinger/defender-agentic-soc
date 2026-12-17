@@ -1,0 +1,61 @@
+id: agent_inventory_vs_activity
+title: AI agent inventory compared with runtime activity
+description: 'Latest AgentsInfo state per agent identity joined with Agent 365 audit activity: active agents idle for at least
+  idle_days (cleanup candidates), deleted agents that still have activity, and activity from identities missing in AgentsInfo.
+  Healthy active-and-used agents are left out unless include_healthy is 1. Adapted from queries/foundry-agent-hunting.md Q25
+  and Q29.'
+scenarios:
+- agent
+- hunting
+entity_types:
+- agent
+tables:
+- AgentsInfo
+- CloudAppEvents
+default_hours: 720
+max_hours: 720
+params:
+  agents:
+    type: agent[]
+    required: false
+  idle_days:
+    type: int
+    required: false
+    default: 7
+    min: 1
+    max: 30
+  include_healthy:
+    type: int
+    required: false
+    default: 0
+    min: 0
+    max: 1
+kql: |-
+  let activity = CloudAppEvents
+      | where Timestamp between ({start} .. {end})
+      | where ActionType startswith "ExecuteTool" or ActionType in ("InferenceCall", "AISpanOutput", "CopilotInteraction")
+      | extend R = parse_json(RawEventData)
+      | extend AgentIdentity = tostring(R.AgentId), ActName = tostring(R.AgentName)
+      | where isnotempty(AgentIdentity)
+      | summarize Events = count(), ToolCalls = countif(ActionType startswith "ExecuteTool"), FirstActivity = min(Timestamp), LastActivity = max(Timestamp),
+          ActName = take_any(ActName) by AgentIdentity;
+  AgentsInfo
+  | where Timestamp between ({start} .. {end})
+  | where isnotempty(EntraAgentID)
+  | summarize arg_max(Timestamp, Name, Platform, LifecycleStatus, PublishedStatus, CreatedDateTime, LastUpdatedDateTime) by AgentIdentity = EntraAgentID
+  | join kind=fullouter activity on AgentIdentity
+  | extend AgentIdentity = coalesce(AgentIdentity, AgentIdentity1), Name = coalesce(Name, ActName), Events = coalesce(Events, 0), ToolCalls = coalesce(ToolCalls, 0)
+  | where array_length({agents}) == 0 or Name in~ ({agents}) or AgentIdentity in ({agents})
+  | extend IdleDays = iff(isnull(LastActivity), -1, datetime_diff('day', {end}, LastActivity))
+  | extend State = case(
+      isempty(LifecycleStatus), "activity, not in AgentsInfo",
+      LifecycleStatus =~ "Deleted" and isnotnull(LastActivity) and LastActivity > LastUpdatedDateTime, "deleted, activity after last update",
+      LifecycleStatus =~ "Deleted", "deleted",
+      isnull(LastActivity), "in inventory, no activity in window",
+      IdleDays >= {idle_days}, "in inventory, idle",
+      "active and used")
+  | where {include_healthy} == 1 or State !in ("active and used", "deleted")
+  | project Name, AgentIdentity, State, Platform, LifecycleStatus, PublishedStatus, Events, ToolCalls, FirstActivity, LastActivity, IdleDays,
+      InventorySnapshot = Timestamp, CreatedDateTime, LastUpdatedDateTime
+  | order by State asc, IdleDays desc
+  | take 500

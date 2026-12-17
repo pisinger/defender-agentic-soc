@@ -1,0 +1,78 @@
+id: ioc_file_hash_sightings
+title: Sightings of file hashes in process, file, image-load, device and email attachment tables
+description: One row per supplied hash, source table and entity (device or mailbox) with hit count, first and last time, file
+  names, folders and short context, plus per-hash totals. SHA256 is the typed parameter; SHA1 and MD5 can be passed as text
+  and are used only when they are 40 or 32 hex characters (email attachments carry SHA256 only). Covers process starts, file
+  events, image loads, other device events and email attachments; alerts naming the hash are in ioc_indicator_alert_overlap,
+  and fleet prevalence of SHA256 alone is in file_prevalence. Common signed or installer files hit widely and need corroboration.
+scenarios:
+- ioc
+- incident
+- hunting
+entity_types:
+- file
+- device
+tables:
+- DeviceProcessEvents
+- DeviceFileEvents
+- DeviceImageLoadEvents
+- DeviceEvents
+- EmailAttachmentInfo
+default_hours: 168
+max_hours: 720
+params:
+  sha256s:
+    type: sha256[]
+    required: false
+  sha1s:
+    type: text[]
+    required: false
+  md5s:
+    type: text[]
+    required: false
+require_any:
+- sha256s
+- sha1s
+- md5s
+kql: |-
+  let sha256List = toscalar(print v = {sha256s} | mv-expand v to typeof(string) | summarize make_set(tolower(v)));
+  let sha1List = toscalar(print v = {sha1s} | mv-expand v to typeof(string) | where v matches regex "^[0-9a-fA-F]{{40}}$" | summarize make_set(tolower(v)));
+  let md5List = toscalar(print v = {md5s} | mv-expand v to typeof(string) | where v matches regex "^[0-9a-fA-F]{{32}}$" | summarize make_set(tolower(v)));
+  let pick = (h256: string, h1: string, h5: string) {{ case(tolower(h256) in (sha256List), tolower(h256), tolower(h1) in (sha1List), tolower(h1), tolower(h5) in (md5List), tolower(h5), "") }};
+  let sightings = union
+      (DeviceProcessEvents
+      | where Timestamp between ({start} .. {end})
+      | where SHA256 in~ (sha256List) or SHA1 in~ (sha1List) or MD5 in~ (md5List)
+      | project Timestamp, Indicator = pick(SHA256, SHA1, MD5), SourceTable = "DeviceProcessEvents", EntityType = "device", Entity = DeviceName,
+          FileName, FolderPath, Context = strcat("started by ", InitiatingProcessFileName, " as ", AccountName)),
+      (DeviceFileEvents
+      | where Timestamp between ({start} .. {end})
+      | where SHA256 in~ (sha256List) or SHA1 in~ (sha1List) or MD5 in~ (md5List)
+      | project Timestamp, Indicator = pick(SHA256, SHA1, MD5), SourceTable = "DeviceFileEvents", EntityType = "device", Entity = DeviceName,
+          FileName, FolderPath, Context = strcat(ActionType, " by ", InitiatingProcessFileName, iff(isnotempty(FileOriginUrl), " from download", ""))),
+      (DeviceImageLoadEvents
+      | where Timestamp between ({start} .. {end})
+      | where SHA256 in~ (sha256List) or SHA1 in~ (sha1List) or MD5 in~ (md5List)
+      | project Timestamp, Indicator = pick(SHA256, SHA1, MD5), SourceTable = "DeviceImageLoadEvents", EntityType = "device", Entity = DeviceName,
+          FileName, FolderPath, Context = strcat("loaded by ", InitiatingProcessFileName)),
+      (DeviceEvents
+      | where Timestamp between ({start} .. {end})
+      | where SHA256 in~ (sha256List) or SHA1 in~ (sha1List) or MD5 in~ (md5List)
+      | project Timestamp, Indicator = pick(SHA256, SHA1, MD5), SourceTable = "DeviceEvents", EntityType = "device", Entity = DeviceName,
+          FileName, FolderPath, Context = strcat(ActionType, " by ", InitiatingProcessFileName)),
+      (EmailAttachmentInfo
+      | where Timestamp between ({start} .. {end})
+      | where SHA256 in~ (sha256List)
+      | project Timestamp, Indicator = tolower(SHA256), SourceTable = "EmailAttachmentInfo", EntityType = "mailbox", Entity = RecipientEmailAddress,
+          FileName, FolderPath = "", Context = strcat("attachment from ", SenderFromAddress, iff(isnotempty(ThreatTypes), strcat(", ", ThreatTypes), "")));
+  let s = materialize(sightings
+      | where isnotempty(Indicator)
+      | extend Entity = iff(isempty(Entity), "(unknown)", Entity)
+      | summarize Hits = count(), FirstSeen = min(Timestamp), LastSeen = max(Timestamp), FileNames = make_set(FileName, 3),
+          Folders = make_set(substring(FolderPath, 0, 160), 3), Context = make_set(substring(Context, 0, 120), 5)
+          by Indicator, SourceTable, EntityType, Entity);
+  s
+  | join kind=inner (s | summarize IndicatorHits = sum(Hits), IndicatorEntities = dcount(Entity), IndicatorTables = dcount(SourceTable) by Indicator) on Indicator
+  | project Indicator, IndicatorHits, IndicatorEntities, IndicatorTables, SourceTable, EntityType, Entity, Hits, FirstSeen, LastSeen, FileNames, Folders, Context
+  | order by IndicatorHits desc, Indicator asc, Hits desc
+  | take 500

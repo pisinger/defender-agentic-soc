@@ -1,0 +1,63 @@
+id: exposure_cve_affected_devices
+title: Devices with specific CVEs open, with exposure context and alert counts
+description: 'Devices where Defender Vulnerability Management lists one or more given CVE IDs as open (DeviceTvmSoftwareVulnerabilities,
+  current snapshot), with the vulnerable software and recommended update, the latest DeviceInfo context in the window (device
+  type, internet-facing flag, exposure level, asset value, sensor health, onboarding, public IP), and Defender XDR alerts on
+  that device in the window (AlertEvidence: distinct alerts, high and medium counts, last alert, sample titles). TotalDevices
+  is the full number of affected devices; rows are ranked by PriorityScore (internet-facing, server, high exposure or asset
+  value, high or medium alerts, inactive sensor) and limited by top. Exposure, not evidence of compromise: use it to size and
+  prioritize a campaign and as the device list of an exposure alert.'
+scenarios:
+- exposure
+- hunting
+- device
+entity_types:
+- device
+- alert
+- vulnerability
+tables:
+- DeviceTvmSoftwareVulnerabilities
+- DeviceInfo
+- AlertEvidence
+default_hours: 168
+max_hours: 720
+params:
+  cve_ids:
+    type: text[]
+    required: true
+  top:
+    type: int
+    required: false
+    default: 20
+    min: 1
+    max: 200
+kql: |-
+  let Info = DeviceInfo
+      | where Timestamp between ({start} .. {end})
+      | summarize arg_max(Timestamp, DeviceType, IsInternetFacing, ExposureLevel, AssetValue, SensorHealthState, OnboardingStatus, PublicIP)
+          by DeviceId;
+  let Vuln = materialize(DeviceTvmSoftwareVulnerabilities
+      | where CveId in~ ({cve_ids})
+      | summarize Cves = make_set(CveId, 10), Software = make_set(strcat(SoftwareName, " ", SoftwareVersion), 5),
+          CveSeverity = make_set(VulnerabilitySeverityLevel, 3), RecommendedUpdates = make_set(RecommendedSecurityUpdateId, 5),
+          Mitigation = make_set(CveMitigationStatus, 3) by DeviceId, DeviceName, OSPlatform);
+  let TotalDevices = toscalar(Vuln | count);
+  let Alerts = AlertEvidence
+      | where Timestamp between ({start} .. {end})
+      | where DeviceId in ((Vuln | project DeviceId))
+      | summarize arg_max(Timestamp, Severity, Title) by AlertId, DeviceId
+      | summarize Alerts = dcount(AlertId), HighAlerts = dcountif(AlertId, Severity == "High"), MediumAlerts = dcountif(AlertId, Severity == "Medium"),
+          LastAlert = max(Timestamp), AlertTitles = make_set(Title, 5) by DeviceId;
+  Vuln
+  | join kind=leftouter Info on DeviceId
+  | join kind=leftouter Alerts on DeviceId
+  | extend Alerts = coalesce(Alerts, 0), HighAlerts = coalesce(HighAlerts, 0), MediumAlerts = coalesce(MediumAlerts, 0),
+      InternetFacing = coalesce(IsInternetFacing, false), LastSeen = Timestamp
+  | extend PriorityScore = iff(InternetFacing, 40, 0) + iff(DeviceType =~ "Server", 20, 0) + iff(ExposureLevel =~ "High", 10, 0)
+      + iff(AssetValue =~ "High", 10, 0) + min_of(HighAlerts * 10, 30) + min_of(MediumAlerts * 3, 10)
+      + iff(isnotempty(SensorHealthState) and SensorHealthState !~ "Active", 5, 0)
+  | project DeviceId, DeviceName, OSPlatform, DeviceType, PriorityScore, InternetFacing, ExposureLevel, AssetValue, SensorHealthState,
+      OnboardingStatus, PublicIP, LastSeen, Cves, CveSeverity, Software, RecommendedUpdates, Mitigation, Alerts, HighAlerts, MediumAlerts,
+      LastAlert, AlertTitles, TotalDevices
+  | order by PriorityScore desc, HighAlerts desc, Alerts desc
+  | take {top}

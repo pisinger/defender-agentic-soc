@@ -1,0 +1,62 @@
+id: agent_off_schedule_runs
+title: AI agent runs at unusual hours
+description: Per agent, runs (first event of each TraceId) in the window that start at an hour of day never used in the preceding
+  baseline, plus runs outside working hours or on weekends (UTC). Scheduled agents repeat fixed start hours, so a run at a new
+  hour is a lead for manual or unauthorized use, not proof of it. Adapted from queries/foundry-agent-hunting.md Q19 and Q20.
+scenarios:
+- agent
+- hunting
+entity_types:
+- agent
+tables:
+- CloudAppEvents
+default_hours: 72
+max_hours: 720
+params:
+  agents:
+    type: agent[]
+    required: false
+  baseline_days:
+    type: int
+    required: false
+    default: 14
+    min: 1
+    max: 23
+  work_start_hour:
+    type: int
+    required: false
+    default: 6
+    min: 0
+    max: 23
+  work_end_hour:
+    type: int
+    required: false
+    default: 20
+    min: 1
+    max: 24
+kql: |-
+  let runs = CloudAppEvents
+      | where Timestamp between (({start} - {baseline_days} * 1d) .. {end})
+      | where ActionType startswith "ExecuteTool" or ActionType == "InferenceCall"
+      | extend R = parse_json(RawEventData)
+      | extend Agent = tostring(R.AgentName), AgentId = tostring(R.AgentId), TraceId = coalesce(tostring(R.TraceId), tostring(R.CopilotEventData.TraceId))
+      | where isnotempty(Agent) and isnotempty(TraceId)
+      | where array_length({agents}) == 0 or Agent in~ ({agents}) or AgentId in ({agents})
+      | summarize RunStart = min(Timestamp) by Agent, TraceId
+      | extend Hour = hourofday(RunStart), Dow = toint(dayofweek(RunStart) / 1d);
+  let baseline = runs
+      | where RunStart < {start}
+      | summarize BaselineRuns = count(), BaselineDays = dcount(startofday(RunStart)), BaselineHours = make_set(Hour, 24) by Agent;
+  runs
+  | where RunStart >= {start}
+  | join kind=leftouter baseline on Agent
+  | extend NewHour = isnotnull(BaselineRuns) and not(set_has_element(BaselineHours, Hour)),
+      OffHours = Hour < {work_start_hour} or Hour >= {work_end_hour}, Weekend = Dow in (0, 6)
+  | summarize Runs = count(), NewHourRuns = countif(NewHour), OffHoursRuns = countif(OffHours), WeekendRuns = countif(Weekend),
+      NewHours = make_set_if(Hour, NewHour, 24), NewHourSampleStarts = make_list_if(RunStart, NewHour, 5),
+      BaselineRuns = take_any(BaselineRuns), BaselineDays = take_any(BaselineDays), BaselineHours = take_any(BaselineHours),
+      First = min(RunStart), Last = max(RunStart) by Agent
+  | extend NoBaseline = isnull(BaselineRuns), BaselineRuns = coalesce(BaselineRuns, 0)
+  | where NewHourRuns > 0 or OffHoursRuns > 0 or WeekendRuns > 0 or NoBaseline
+  | project Agent, Runs, NewHourRuns, NewHours, NewHourSampleStarts, OffHoursRuns, WeekendRuns, NoBaseline, BaselineRuns, BaselineDays, BaselineHours, First, Last
+  | order by NewHourRuns desc, OffHoursRuns desc

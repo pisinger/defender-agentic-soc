@@ -1,0 +1,33 @@
+id: agent_models_and_gateway
+title: Models and gateway routes of AI agents
+description: Models the agents called (from InferenceCall ModelTransparencyDetails), whether through an AI gateway (<gateway>/<backend>/<deployment>),
+  errors, ISPs, and models first seen on an agent active before the window. (Q48, Q54)
+scenarios:
+- agent
+entity_types:
+- agent
+tables:
+- CloudAppEvents
+default_hours: 168
+max_hours: 720
+params:
+  agents:
+    type: agent[]
+    required: true
+kql: |-
+  let calls = CloudAppEvents
+      | where Timestamp between (({start} - 23d) .. {end})
+      | where ActionType == "InferenceCall"
+      | extend R = parse_json(RawEventData)
+      | where tostring(R.AgentName) in~ ({agents}) or tostring(R.AgentId) in ({agents})
+      | mv-expand M = R.CopilotEventData.ModelTransparencyDetails
+      | extend ModelName = tostring(parse_json(tostring(M)).ModelName), Agent = tostring(R.AgentName)
+      | extend Route = split(ModelName, "/");
+  let known = calls | where Timestamp < {start} | distinct Agent, ModelName;
+  calls
+  | where Timestamp >= {start}
+  | summarize Calls = count(), ViaGateway = countif(array_length(Route) >= 3), Errors = countif(isnotempty(tostring(R.CopilotEventData.ErrorMessage))),
+      ISPs = make_set(ISP, 3), First = min(Timestamp), Last = max(Timestamp) by Agent, ModelName
+  | join kind=leftouter (known | extend Known = true) on Agent, ModelName
+  | extend NewModel = isempty(Known)
+  | project Agent, ModelName, Calls, ViaGateway, Errors, NewModel, ISPs, First, Last

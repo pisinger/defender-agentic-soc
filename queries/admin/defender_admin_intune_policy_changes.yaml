@@ -1,0 +1,22 @@
+id: defender_admin_intune_policy_changes
+title: Endpoint security policy changes from Intune audit
+description: Optional Sentinel workspace audit of endpoint security configuration changes in Intune or the Defender portal.
+  Requires IntuneAuditLogs to be connected and queryable through Defender Advanced Hunting.
+scenarios:
+- admin-audit
+entity_types: []
+tables:
+- IntuneAuditLogs
+default_hours: 168
+max_hours: 720
+params: {}
+kql: |-
+  IntuneAuditLogs
+  | extend Timestamp = TimeGenerated
+  | where Timestamp between ({start} .. {end})
+  | where OperationName matches regex @"^(Create|Patch|Delete|Assign|Update) "
+  | where OperationName has_any ("DeviceManagementConfigurationPolicy", "DeviceManagementIntent", "DeviceConfiguration", "DeviceCompliancePolicy")
+  | extend P = parse_json(Properties)
+  | extend Actor = coalesce(tolower(tostring(P.Actor.UPN)), tostring(P.Actor.ApplicationName)), ViaApp = tostring(P.Actor.ApplicationName), Policy = tostring(P.TargetDisplayNames[0]), PolicyId = tostring(P.TargetObjectIds[0])
+  | summarize Changes = count(), First = min(Timestamp), Last = max(Timestamp) by Actor, ViaApp, OperationName, Policy, PolicyId
+  | order by Last desc

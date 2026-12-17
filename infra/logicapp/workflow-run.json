@@ -1,0 +1,974 @@
+{
+  "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "projectEndpoint": {
+      "type": "String"
+    },
+    "agentName": {
+      "type": "String"
+    },
+    "allowedAgents": {
+      "type": "Array",
+      "defaultValue": []
+    }
+  },
+  "triggers": {
+    "manual": {
+      "type": "Request",
+      "kind": "Http",
+      "description": "Nested-callable only: accessControl.triggers.allowedCallerIpAddresses = [] ('Only other Logic Apps') in logicapp.bicep.",
+      "inputs": {
+        "method": "POST",
+        "schema": {
+          "type": "object",
+          "required": [
+            "incidentId"
+          ],
+          "properties": {
+            "incidentId": {
+              "type": "string"
+            },
+            "agent": {
+              "type": "string",
+              "description": "Optional Foundry agent name (must be in allowedAgents); default: parameter agentName (ps-incident-orchestrator)."
+            }
+          }
+        }
+      }
+    }
+  },
+  "actions": {
+    "Incident_id": {
+      "type": "Compose",
+      "runAfter": {},
+      "inputs": "@string(coalesce(triggerBody()?['incidentId'], ''))"
+    },
+    "Validate_incident_id": {
+      "type": "If",
+      "runAfter": {
+        "Incident_id": [
+          "Succeeded"
+        ]
+      },
+      "expression": {
+        "and": [
+          {
+            "equals": [
+              "@or(and(isInt(outputs('Incident_id')), not(startsWith(outputs('Incident_id'), '-')), not(startsWith(outputs('Incident_id'), '+')), equals(outputs('Incident_id'), trim(outputs('Incident_id'))), lessOrEquals(length(outputs('Incident_id')), 12)), and(startsWith(outputs('Incident_id'), 'sentinel:'), equals(length(replace(outputs('Incident_id'), 'sentinel:', '')), sub(length(outputs('Incident_id')), 9)), isInt(replace(outputs('Incident_id'), 'sentinel:', '')), not(startsWith(replace(outputs('Incident_id'), 'sentinel:', ''), '-')), not(startsWith(replace(outputs('Incident_id'), 'sentinel:', ''), '+')), equals(replace(outputs('Incident_id'), 'sentinel:', ''), trim(replace(outputs('Incident_id'), 'sentinel:', ''))), equals(outputs('Incident_id'), trim(outputs('Incident_id'))), lessOrEquals(length(replace(outputs('Incident_id'), 'sentinel:', '')), 12)))",
+              true
+            ]
+          }
+        ]
+      },
+      "actions": {},
+      "else": {
+        "actions": {
+          "Respond_invalid_id": {
+            "type": "Response",
+            "kind": "Http",
+            "runAfter": {},
+            "inputs": {
+              "statusCode": 200,
+              "headers": {
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "ok": false,
+                "incidentId": "@outputs('Incident_id')",
+                "error": {
+                  "code": "InvalidIncidentId",
+                  "message": "incidentId must be a numeric Defender XDR incident ID or a Microsoft Sentinel incident number as sentinel:<number>."
+                },
+                "workflowRun": "@{workflow()?['run']?['name']}"
+              }
+            }
+          },
+          "Terminate_invalid_id": {
+            "type": "Terminate",
+            "runAfter": {
+              "Respond_invalid_id": [
+                "Succeeded"
+              ]
+            },
+            "inputs": {
+              "runStatus": "Failed",
+              "runError": {
+                "code": "InvalidIncidentId",
+                "message": "incidentId must be a numeric Defender XDR incident ID or a Microsoft Sentinel incident number as sentinel:<number>."
+              }
+            }
+          }
+        }
+      }
+    },
+    "Agent_input": {
+      "type": "Compose",
+      "runAfter": {
+        "Validate_agent": [
+          "Succeeded"
+        ]
+      },
+      "description": "Prompt for the agent. Only validated digits (or sentinel:<digits>) reach it.",
+      "inputs": "@{if(startsWith(outputs('Incident_id'), 'sentinel:'), concat('Investigate Microsoft Sentinel incident ', outputs('Incident_id'), ' (pass this reference unchanged as incident_id; the tools translate it to the Defender XDR incident). Run the complete workflow and end with the JSON block.'), concat('Investigate Defender XDR incident ID ', string(int(replace(outputs('Incident_id'), 'sentinel:', ''))), '. Run the complete workflow and end with the JSON block.'))}"
+    },
+    "Start_agent_run": {
+      "type": "Http",
+      "runAfter": {
+        "Create_agent_conversation": [
+          "Succeeded"
+        ]
+      },
+      "inputs": {
+        "method": "POST",
+        "uri": "@{concat(parameters('projectEndpoint'), '/agents/', outputs('Agent_name'), '/endpoint/protocols/openai')}/responses",
+        "headers": {
+          "Content-Type": "application/json",
+          "Foundry-Features": "MicrosoftCopilot=V1Preview"
+        },
+        "body": {
+          "conversation": "@{body('Create_agent_conversation')?['id']}",
+          "input": "@{outputs('Agent_input')}",
+          "background": true
+        },
+        "authentication": {
+          "type": "ManagedServiceIdentity",
+          "audience": "https://ai.azure.com"
+        }
+      }
+    },
+    "Wait_for_agent": {
+      "type": "Until",
+      "runAfter": {
+        "Start_agent_run": [
+          "Succeeded"
+        ]
+      },
+      "expression": "@not(contains(createArray('queued', 'in_progress'), body('Get_agent_run')?['status']))",
+      "limit": {
+        "count": 80,
+        "timeout": "PT20M"
+      },
+      "actions": {
+        "Delay": {
+          "type": "Wait",
+          "runAfter": {},
+          "inputs": {
+            "interval": {
+              "count": 15,
+              "unit": "Second"
+            }
+          }
+        },
+        "Get_agent_run": {
+          "type": "Http",
+          "runAfter": {
+            "Delay": [
+              "Succeeded"
+            ]
+          },
+          "inputs": {
+            "method": "GET",
+            "uri": "@{concat(parameters('projectEndpoint'), '/agents/', outputs('Agent_name'), '/endpoint/protocols/openai')}/responses/@{body('Start_agent_run')?['id']}",
+            "authentication": {
+              "type": "ManagedServiceIdentity",
+              "audience": "https://ai.azure.com"
+            },
+            "headers": {
+              "Foundry-Features": "MicrosoftCopilot=V1Preview"
+            }
+          }
+        }
+      }
+    },
+    "Init_agent_run": {
+      "type": "InitializeVariable",
+      "runAfter": {
+        "Wait_for_agent": [
+          "Succeeded"
+        ]
+      },
+      "inputs": {
+        "variables": [
+          {
+            "name": "agentRun",
+            "type": "object",
+            "value": "@body('Get_agent_run')"
+          }
+        ]
+      }
+    },
+    "Init_attempts": {
+      "type": "InitializeVariable",
+      "runAfter": {
+        "Init_agent_run": [
+          "Succeeded"
+        ]
+      },
+      "inputs": {
+        "variables": [
+          {
+            "name": "attempts",
+            "type": "integer",
+            "value": 1
+          }
+        ]
+      }
+    },
+    "Retry_failed_run": {
+      "type": "If",
+      "runAfter": {
+        "Init_attempts": [
+          "Succeeded"
+        ]
+      },
+      "description": "One retry when the agent run failed, was cancelled, or stopped incomplete (for example a tool call aborted the run or the token limit was hit). The retry resumes from investigation memory. A run still in progress after the wait is not retried, so two runs never work on the incident in parallel.",
+      "expression": {
+        "and": [
+          {
+            "contains": [
+              "@createArray('failed', 'cancelled', 'incomplete')",
+              "@variables('agentRun')?['status']"
+            ]
+          }
+        ]
+      },
+      "actions": {
+        "Delay_before_retry": {
+          "type": "Wait",
+          "runAfter": {},
+          "inputs": {
+            "interval": {
+              "count": 30,
+              "unit": "Second"
+            }
+          }
+        },
+        "Start_agent_run_retry": {
+          "type": "Http",
+          "runAfter": {
+            "Create_agent_conversation_retry": [
+              "Succeeded"
+            ]
+          },
+          "inputs": {
+            "method": "POST",
+            "uri": "@{concat(parameters('projectEndpoint'), '/agents/', outputs('Agent_name'), '/endpoint/protocols/openai')}/responses",
+            "headers": {
+              "Content-Type": "application/json",
+              "Foundry-Features": "MicrosoftCopilot=V1Preview"
+            },
+            "body": {
+              "conversation": "@{body('Create_agent_conversation_retry')?['id']}",
+              "input": "@{outputs('Agent_input')}",
+              "background": true
+            },
+            "authentication": {
+              "type": "ManagedServiceIdentity",
+              "audience": "https://ai.azure.com"
+            }
+          }
+        },
+        "Wait_for_agent_retry": {
+          "type": "Until",
+          "runAfter": {
+            "Start_agent_run_retry": [
+              "Succeeded"
+            ]
+          },
+          "expression": "@not(contains(createArray('queued', 'in_progress'), body('Get_agent_run_retry')?['status']))",
+          "limit": {
+            "count": 80,
+            "timeout": "PT20M"
+          },
+          "actions": {
+            "Delay_retry": {
+              "type": "Wait",
+              "runAfter": {},
+              "inputs": {
+                "interval": {
+                  "count": 15,
+                  "unit": "Second"
+                }
+              }
+            },
+            "Get_agent_run_retry": {
+              "type": "Http",
+              "runAfter": {
+                "Delay_retry": [
+                  "Succeeded"
+                ]
+              },
+              "inputs": {
+                "method": "GET",
+                "uri": "@{concat(parameters('projectEndpoint'), '/agents/', outputs('Agent_name'), '/endpoint/protocols/openai')}/responses/@{body('Start_agent_run_retry')?['id']}",
+                "authentication": {
+                  "type": "ManagedServiceIdentity",
+                  "audience": "https://ai.azure.com"
+                },
+                "headers": {
+                  "Foundry-Features": "MicrosoftCopilot=V1Preview"
+                }
+              }
+            }
+          }
+        },
+        "Set_agent_run_retry": {
+          "type": "SetVariable",
+          "runAfter": {
+            "Wait_for_agent_retry": [
+              "Succeeded"
+            ]
+          },
+          "inputs": {
+            "name": "agentRun",
+            "value": "@body('Get_agent_run_retry')"
+          }
+        },
+        "Set_attempts_retry": {
+          "type": "SetVariable",
+          "runAfter": {
+            "Set_agent_run_retry": [
+              "Succeeded"
+            ]
+          },
+          "inputs": {
+            "name": "attempts",
+            "value": 2
+          }
+        },
+        "Create_agent_conversation_retry": {
+          "type": "Http",
+          "runAfter": {
+            "Delay_before_retry": [
+              "Succeeded"
+            ]
+          },
+          "inputs": {
+            "method": "POST",
+            "uri": "@{concat(parameters('projectEndpoint'), '/agents/', outputs('Agent_name'), '/endpoint/protocols/openai')}/conversations",
+            "authentication": {
+              "type": "ManagedServiceIdentity",
+              "audience": "https://ai.azure.com"
+            },
+            "headers": {
+              "Content-Type": "application/json",
+              "Foundry-Features": "MicrosoftCopilot=V1Preview"
+            },
+            "body": {}
+          }
+        }
+      },
+      "else": {
+        "actions": {}
+      }
+    },
+    "Check_completed": {
+      "type": "If",
+      "runAfter": {
+        "Retry_failed_run": [
+          "Succeeded",
+          "Failed",
+          "TimedOut"
+        ]
+      },
+      "expression": {
+        "and": [
+          {
+            "equals": [
+              "@variables('agentRun')?['status']",
+              "completed"
+            ]
+          }
+        ]
+      },
+      "actions": {},
+      "else": {
+        "actions": {
+          "Respond_agent_failed": {
+            "type": "Response",
+            "kind": "Http",
+            "runAfter": {},
+            "inputs": {
+              "statusCode": 200,
+              "headers": {
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "ok": false,
+                "incidentId": "@outputs('Incident_id')",
+                "error": {
+                  "code": "AgentRun_@{variables('agentRun')?['status']}",
+                  "message": "Agent run did not complete after @{variables('attempts')} attempt(s): @{string(coalesce(variables('agentRun')?['error'], variables('agentRun')?['incomplete_details'], 'no details'))}"
+                },
+                "workflowRun": "@{workflow()?['run']?['name']}",
+                "attempts": "@variables('attempts')",
+                "agentResponseId": "@variables('agentRun')?['id']"
+              }
+            }
+          },
+          "Terminate_agent_failed": {
+            "type": "Terminate",
+            "runAfter": {
+              "Respond_agent_failed": [
+                "Succeeded"
+              ]
+            },
+            "inputs": {
+              "runStatus": "Failed",
+              "runError": {
+                "code": "AgentRun_@{variables('agentRun')?['status']}",
+                "message": "Agent run did not complete after @{variables('attempts')} attempt(s): @{string(coalesce(variables('agentRun')?['error'], variables('agentRun')?['incomplete_details'], 'no details'))}"
+              }
+            }
+          }
+        }
+      }
+    },
+    "Filter_messages": {
+      "type": "Query",
+      "runAfter": {
+        "Check_completed": [
+          "Succeeded"
+        ]
+      },
+      "inputs": {
+        "from": "@variables('agentRun')?['output']",
+        "where": "@equals(item()?['type'], 'message')"
+      }
+    },
+    "Select_text": {
+      "type": "Select",
+      "runAfter": {
+        "Filter_messages": [
+          "Succeeded"
+        ]
+      },
+      "inputs": {
+        "from": "@last(body('Filter_messages'))?['content']",
+        "select": "@item()?['text']"
+      }
+    },
+    "Report": {
+      "type": "Compose",
+      "runAfter": {
+        "Select_text": [
+          "Succeeded"
+        ]
+      },
+      "inputs": "@join(body('Select_text'), '')"
+    },
+    "Check_json_block": {
+      "type": "If",
+      "runAfter": {
+        "Report": [
+          "Succeeded"
+        ]
+      },
+      "expression": {
+        "and": [
+          {
+            "contains": [
+              "@outputs('Report')",
+              "```json"
+            ]
+          }
+        ]
+      },
+      "actions": {},
+      "else": {
+        "actions": {
+          "Respond_no_json": {
+            "type": "Response",
+            "kind": "Http",
+            "runAfter": {},
+            "inputs": {
+              "statusCode": 200,
+              "headers": {
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "ok": false,
+                "incidentId": "@outputs('Incident_id')",
+                "error": {
+                  "code": "NoJsonBlock",
+                  "message": "Agent response has no ```json block."
+                },
+                "workflowRun": "@{workflow()?['run']?['name']}",
+                "attempts": "@variables('attempts')",
+                "agentResponseId": "@variables('agentRun')?['id']",
+                "report": "@outputs('Report')"
+              }
+            }
+          },
+          "Terminate_no_json": {
+            "type": "Terminate",
+            "runAfter": {
+              "Respond_no_json": [
+                "Succeeded"
+              ]
+            },
+            "inputs": {
+              "runStatus": "Failed",
+              "runError": {
+                "code": "NoJsonBlock",
+                "message": "Agent response has no ```json block."
+              }
+            }
+          }
+        }
+      }
+    },
+    "Extract_json": {
+      "type": "Compose",
+      "runAfter": {
+        "Check_json_block": [
+          "Succeeded"
+        ]
+      },
+      "inputs": "@json(trim(first(split(last(split(outputs('Report'), '```json')), '```'))))"
+    },
+    "Parse_proposal": {
+      "type": "ParseJson",
+      "runAfter": {
+        "Extract_json": [
+          "Succeeded"
+        ]
+      },
+      "inputs": {
+        "content": "@outputs('Extract_json')",
+        "schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "schema_version",
+            "incident_id",
+            "verdict",
+            "confidence",
+            "status",
+            "classification",
+            "determination",
+            "severity",
+            "scope_complete",
+            "uncovered_alert_ids",
+            "tags",
+            "comment"
+          ],
+          "properties": {
+            "schema_version": {
+              "type": "string",
+              "enum": [
+                "1.1",
+                "1.2",
+                "1.3"
+              ]
+            },
+            "incident_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "verdict": {
+              "type": "string",
+              "enum": [
+                "malicious",
+                "suspicious",
+                "benign",
+                "inconclusive"
+              ]
+            },
+            "confidence": {
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 99
+                },
+                {
+                  "type": "string",
+                  "enum": [
+                    "low",
+                    "medium",
+                    "high"
+                  ]
+                }
+              ]
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "resolved",
+                "inProgress",
+                "active"
+              ]
+            },
+            "classification": {
+              "type": "string",
+              "enum": [
+                "truePositive",
+                "falsePositive",
+                "informationalExpectedActivity",
+                "unknown"
+              ]
+            },
+            "determination": {
+              "type": "string",
+              "enum": [
+                "phishing",
+                "malware",
+                "compromisedAccount",
+                "notMalicious",
+                "notEnoughDataToValidate",
+                "other",
+                "unknown"
+              ]
+            },
+            "severity": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "enum": [
+                "high",
+                "medium",
+                "low",
+                "informational",
+                null
+              ]
+            },
+            "tags": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "comment": {
+              "type": "string",
+              "maxLength": 1000
+            },
+            "scope_complete": {
+              "type": "boolean"
+            },
+            "uncovered_alert_ids": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "recommended_actions": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "maxItems": 10,
+              "items": {
+                "type": "object"
+              }
+            },
+            "device_posture": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "maxItems": 5,
+              "items": {
+                "type": "object"
+              }
+            },
+            "cloud_exposure": {
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "update": {
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "actions_considered": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "maxItems": 10,
+              "items": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "Respond_invalid_proposal": {
+      "type": "Response",
+      "kind": "Http",
+      "runAfter": {
+        "Parse_proposal": [
+          "Failed"
+        ]
+      },
+      "inputs": {
+        "statusCode": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "ok": false,
+          "incidentId": "@outputs('Incident_id')",
+          "error": {
+            "code": "InvalidProposal",
+            "message": "The final ```json block is not valid JSON or does not match the proposal schema 1.1/1.2 (see Extract_json and Parse_proposal in this run)."
+          },
+          "workflowRun": "@{workflow()?['run']?['name']}",
+          "attempts": "@variables('attempts')",
+          "agentResponseId": "@variables('agentRun')?['id']",
+          "report": "@outputs('Report')"
+        }
+      }
+    },
+    "Terminate_invalid_proposal": {
+      "type": "Terminate",
+      "runAfter": {
+        "Respond_invalid_proposal": [
+          "Succeeded"
+        ]
+      },
+      "inputs": {
+        "runStatus": "Failed",
+        "runError": {
+          "code": "InvalidProposal",
+          "message": "Agent JSON block is not a valid proposal."
+        }
+      }
+    },
+    "Agent_reference": {
+      "type": "Compose",
+      "runAfter": {
+        "Parse_proposal": [
+          "Succeeded"
+        ]
+      },
+      "description": "The agent selected for this run and the version when returned by Foundry.",
+      "inputs": {
+        "name": "@{coalesce(variables('agentRun')?['agent_reference']?['name'], outputs('Agent_name'))}",
+        "version": "@{variables('agentRun')?['agent_reference']?['version']}",
+        "responseId": "@{variables('agentRun')?['id']}",
+        "attempts": "@variables('attempts')"
+      }
+    },
+    "Memory_calls": {
+      "type": "Query",
+      "runAfter": {
+        "Agent_reference": [
+          "Succeeded"
+        ]
+      },
+      "inputs": {
+        "from": "@coalesce(variables('agentRun')?['output'], createArray())",
+        "where": "@and(equals(item()?['type'], 'mcp_call'), equals(item()?['name'], 'get_investigation_memory'))"
+      },
+      "description": "Only the get_investigation_memory calls of the final attempt go to the apply workflow (Memory_status there)."
+    },
+    "Respond_result": {
+      "type": "Response",
+      "kind": "Http",
+      "runAfter": {
+        "Memory_calls": [
+          "Succeeded"
+        ]
+      },
+      "inputs": {
+        "statusCode": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "ok": true,
+          "incidentId": "@outputs('Incident_id')",
+          "proposal": "@body('Parse_proposal')",
+          "report": "@outputs('Report')",
+          "agent": "@outputs('Agent_reference')",
+          "agentResponseId": "@variables('agentRun')?['id']",
+          "attempts": "@variables('attempts')",
+          "memoryCalls": "@body('Memory_calls')",
+          "workflowRun": "@{workflow()?['run']?['name']}"
+        }
+      }
+    },
+    "Agent_name": {
+      "type": "Compose",
+      "runAfter": {
+        "Validate_incident_id": [
+          "Succeeded"
+        ]
+      },
+      "description": "Agent to run: the caller's optional 'agent', else the default agentName. Only names in allowedAgents (every deployed agent) are accepted.",
+      "inputs": "@{if(empty(trim(coalesce(triggerBody()?['agent'], ''))), parameters('agentName'), trim(triggerBody()?['agent']))}"
+    },
+    "Validate_agent": {
+      "type": "If",
+      "runAfter": {
+        "Agent_name": [
+          "Succeeded"
+        ]
+      },
+      "expression": {
+        "and": [
+          {
+            "contains": [
+              "@parameters('allowedAgents')",
+              "@outputs('Agent_name')"
+            ]
+          }
+        ]
+      },
+      "actions": {},
+      "else": {
+        "actions": {
+          "Respond_invalid_agent": {
+            "type": "Response",
+            "kind": "Http",
+            "runAfter": {},
+            "inputs": {
+              "statusCode": 200,
+              "headers": {
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "ok": false,
+                "incidentId": "@outputs('Incident_id')",
+                "error": {
+                  "code": "InvalidAgent",
+                  "message": "agent must be one of the deployed agents (allowedAgents)."
+                },
+                "workflowRun": "@{workflow()?['run']?['name']}"
+              }
+            }
+          },
+          "Terminate_invalid_agent": {
+            "type": "Terminate",
+            "runAfter": {
+              "Respond_invalid_agent": [
+                "Succeeded"
+              ]
+            },
+            "inputs": {
+              "runStatus": "Failed",
+              "runError": {
+                "code": "InvalidAgent",
+                "message": "agent is not in allowedAgents."
+              }
+            }
+          }
+        }
+      }
+    },
+    "Respond_run_failed": {
+      "type": "Response",
+      "kind": "Http",
+      "runAfter": {
+        "Start_agent_run": [
+          "Failed",
+          "TimedOut"
+        ]
+      },
+      "inputs": {
+        "statusCode": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "ok": false,
+          "incidentId": "@outputs('Incident_id')",
+          "agent": "@outputs('Agent_name')",
+          "error": {
+            "code": "AgentStartFailed",
+            "message": "Starting the agent run failed (Foundry Responses API; see Start_agent_run in this run for the status code)."
+          },
+          "workflowRun": "@{workflow()?['run']?['name']}"
+        }
+      }
+    },
+    "Terminate_run_failed": {
+      "type": "Terminate",
+      "runAfter": {
+        "Respond_run_failed": [
+          "Succeeded"
+        ]
+      },
+      "inputs": {
+        "runStatus": "Failed",
+        "runError": {
+          "code": "AgentStartFailed",
+          "message": "Starting the agent run failed."
+        }
+      }
+    },
+    "Respond_wait_failed": {
+      "type": "Response",
+      "kind": "Http",
+      "runAfter": {
+        "Wait_for_agent": [
+          "Failed",
+          "TimedOut"
+        ]
+      },
+      "inputs": {
+        "statusCode": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "ok": false,
+          "incidentId": "@outputs('Incident_id')",
+          "agent": "@outputs('Agent_name')",
+          "error": {
+            "code": "AgentPollFailed",
+            "message": "Polling the agent run failed or timed out (see Wait_for_agent in this run)."
+          },
+          "workflowRun": "@{workflow()?['run']?['name']}"
+        }
+      }
+    },
+    "Terminate_wait_failed": {
+      "type": "Terminate",
+      "runAfter": {
+        "Respond_wait_failed": [
+          "Succeeded"
+        ]
+      },
+      "inputs": {
+        "runStatus": "Failed",
+        "runError": {
+          "code": "AgentPollFailed",
+          "message": "Polling the agent run failed or timed out."
+        }
+      }
+    },
+    "Create_agent_conversation": {
+      "type": "Http",
+      "runAfter": {
+        "Agent_input": [
+          "Succeeded"
+        ]
+      },
+      "inputs": {
+        "method": "POST",
+        "uri": "@{concat(parameters('projectEndpoint'), '/agents/', outputs('Agent_name'), '/endpoint/protocols/openai')}/conversations",
+        "authentication": {
+          "type": "ManagedServiceIdentity",
+          "audience": "https://ai.azure.com"
+        },
+        "headers": {
+          "Content-Type": "application/json",
+          "Foundry-Features": "MicrosoftCopilot=V1Preview"
+        },
+        "body": {}
+      }
+    }
+  },
+  "outputs": {}
+}

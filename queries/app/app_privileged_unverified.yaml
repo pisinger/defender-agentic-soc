@@ -1,0 +1,58 @@
+id: app_privileged_unverified
+title: Highly privileged OAuth apps from unverified or external publishers
+description: Enabled OAuth apps (latest OAuthAppInfo snapshot) with high privilege level, high-privilege permissions or
+  privileged Entra roles that have no verified publisher or come from another tenant, with their sensitive permissions,
+  admin consent, consented users, last use and Defender risk score. Set require_untrusted to 0 to list every high-privilege
+  app. A posture lead; confirm the owner and business need before acting.
+scenarios:
+- app
+- hunting
+entity_types:
+- app
+tables:
+- OAuthAppInfo
+default_hours: 72
+max_hours: 720
+params:
+  app_ids:
+    type: guid[]
+    required: false
+  require_untrusted:
+    type: int
+    required: false
+    default: 1
+    min: 0
+    max: 1
+  top:
+    type: int
+    required: false
+    default: 100
+    min: 1
+    max: 300
+kql: |-
+  let SensitivePerm = @"(?i)(ReadWrite\.All|FullControl|full_access|^Directory\.|^RoleManagement\.|AppRoleAssignment|^Application\.ReadWrite|^Mail\.|MailboxSettings|^Files\.(Read|ReadWrite)\.All|^Sites\.(Read|ReadWrite|Manage)\.All|^Policy\.ReadWrite|^User\.ReadWrite|^Group\.ReadWrite|^EWS\.|ManageAsApp|^Chat\.Read|^Notes\.Read\.All)";
+  OAuthAppInfo
+  | where Timestamp between ({start} .. {end})
+  | summarize arg_max(Timestamp, *) by OAuthAppId
+  | where AppStatus == "Enabled"
+  | where array_length({app_ids}) == 0 or OAuthAppId in~ ({app_ids}) or ServicePrincipalId in~ ({app_ids})
+  | extend Publisher = tostring(VerifiedPublisher.displayName)
+  | extend Untrusted = isempty(Publisher) or AppOrigin == "External"
+  | where {require_untrusted} == 0 or Untrusted
+  | mv-apply p = Permissions on (
+      extend P = parse_json(tostring(p))
+      | extend Value = tostring(P.PermissionValue), PType = tostring(P.PermissionType), PLevel = tostring(P.PrivilegeLevel)
+      | summarize SensitivePermissions = make_set_if(strcat(Value, " (", PType, ")"), Value matches regex SensitivePerm or PLevel == "High", 25),
+          HighPermCount = countif(PLevel == "High"), AppPermCount = countif(PType == "Application"), PermCount = count())
+  | mv-apply r = AssignedRoles on (
+      extend Role = parse_json(tostring(r))
+      | summarize EntraRoles = make_set(tostring(Role.RoleName), 10), HighRoles = countif(tostring(Role.PrivilegeLevel) == "High"))
+  | where PrivilegeLevel == "High" or array_length(SensitivePermissions) > 0 or HighRoles > 0
+  | extend DaysSinceUse = datetime_diff("day", {end}, LastUsedTime)
+  | extend PriorityScore = iff(PrivilegeLevel == "High", 30, 0) + min_of(HighPermCount * 10, 50) + min_of(HighRoles * 20, 40)
+      + iff(isempty(Publisher), 20, 0) + iff(AppOrigin == "External", 20, 0) + iff(IsAdminConsented, 10, 0)
+      + min_of(coalesce(ConsentedUsersCount, 0), 20) + min_of(coalesce(RiskScore, 0) / 5, 20)
+  | project AppName = substring(AppName, 0, 120), OAuthAppId, ServicePrincipalId, PriorityScore, PrivilegeLevel, AppOrigin,
+      Publisher = iff(isempty(Publisher), "(unverified)", Publisher), IsAdminConsented, ConsentedUsersCount, SensitivePermissions,
+      HighPermCount, AppPermCount, PermCount, EntraRoles, AddedOnTime, LastModifiedTime, LastUsedTime, DaysSinceUse, RiskScore
+  | top {top} by PriorityScore desc

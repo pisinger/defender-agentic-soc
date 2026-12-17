@@ -1,0 +1,46 @@
+id: alert_evidence_summary
+title: Evidence of specific alerts
+description: 'One row for every requested alert ID, including alerts with no AlertEvidence or AlertInfo row. Returns available
+  alert metadata and the devices, users, files, hashes, command lines, IPs and URLs in AlertEvidence.'
+scenarios:
+- incident
+- device
+- user
+- agent
+entity_types:
+- alert
+tables:
+- AlertInfo
+- AlertEvidence
+default_hours: 720
+max_hours: 720
+params:
+  alert_ids:
+    type: alert_id[]
+    required: true
+kql: |-
+  let Requested = print Ids = {alert_ids}
+      | mv-expand AlertId = Ids to typeof(string)
+      | project AlertId;
+  let Metadata = AlertInfo
+      | where Timestamp between ({start} .. {end})
+      | where AlertId in ({alert_ids})
+      | summarize arg_max(Timestamp, Title, ServiceSource, Severity, Category) by AlertId;
+  let Evidence = AlertEvidence
+  | where Timestamp between ({start} .. {end})
+  | where AlertId in ({alert_ids})
+  | summarize Devices = make_set(DeviceName, 10), DeviceIds = make_set(DeviceId, 10), Users = make_set(AccountUpn, 10),
+      AccountObjectIds = make_set(AccountObjectId, 10), Files = make_set(FileName, 20), Sha256 = make_set(SHA256, 20),
+      CommandLines = make_set(ProcessCommandLine, 10), Ips = make_set(RemoteIP, 20), Urls = make_set(RemoteUrl, 20),
+      EntityTypes = make_set(EntityType), Roles = make_set(EvidenceRole) by AlertId;
+  Requested
+  | join kind=leftouter Metadata on AlertId
+  | join kind=leftouter Evidence on AlertId
+  | project AlertId, Title, ServiceSource, Severity, Category,
+      Devices = coalesce(Devices, dynamic([])), DeviceIds = coalesce(DeviceIds, dynamic([])),
+      Users = coalesce(Users, dynamic([])), AccountObjectIds = coalesce(AccountObjectIds, dynamic([])),
+      Files = coalesce(Files, dynamic([])), Sha256 = coalesce(Sha256, dynamic([])),
+      CommandLines = coalesce(CommandLines, dynamic([])), Ips = coalesce(Ips, dynamic([])),
+      Urls = coalesce(Urls, dynamic([])), EntityTypes = coalesce(EntityTypes, dynamic([])),
+      Roles = coalesce(Roles, dynamic([]))
+  | order by AlertId asc

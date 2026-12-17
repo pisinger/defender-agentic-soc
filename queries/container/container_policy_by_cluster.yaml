@@ -1,0 +1,39 @@
+id: container_policy_by_cluster
+title: Admission policy decisions per cluster
+description: 'CloudPolicyEnforcementEvents per cluster: total, Deny, Audit and Allow counts, namespaces and top reasons. Deny
+  = attempted policy violation (for example a privileged pod blocked). (QPOLICY)'
+scenarios:
+- container
+entity_types:
+- cloud
+tables:
+- CloudPolicyEnforcementEvents
+default_hours: 168
+max_hours: 720
+params:
+  clusters:
+    type: text[]
+    required: false
+  namespaces:
+    type: text[]
+    required: false
+kql: |-
+  CloudPolicyEnforcementEvents
+  | where Timestamp between ({start} .. {end})
+  | extend ClusterName = case(
+      isnotempty(AzureResourceId), extract(@"(?i)/(?:managedClusters|connectedClusters)/([^/]+)", 1, AzureResourceId),
+      isnotempty(AwsResourceName), extract(@"[^/]+$", 0, AwsResourceName),
+      isnotempty(GcpFullResourceName), extract(@"[^/]+$", 0, GcpFullResourceName),
+      "unknown"),
+      Platform = case(
+      AzureResourceId has "/managedClusters/", "AKS",
+      AzureResourceId has "/connectedClusters/", "Arc",
+      isnotempty(AwsResourceName), "EKS",
+      isnotempty(GcpFullResourceName), "GKE",
+      "Unknown")
+  | where array_length({clusters}) == 0 or ClusterName in~ ({clusters})
+  | where array_length({namespaces}) == 0 or KubernetesNamespace in~ ({namespaces})
+  | summarize TotalEvents = count(), DenyCount = countif(ActionType == "Deny"), AuditCount = countif(ActionType == "Audit"),
+      AllowCount = countif(ActionType == "Allow"), UniqueNamespaces = dcount(KubernetesNamespace), TopReasons = make_set(Reason, 5)
+      by ClusterName, Platform
+  | order by DenyCount desc

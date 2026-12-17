@@ -1,0 +1,63 @@
+{
+  "name": "ps-app-investigation",
+  "model": null,
+  "description": "Evidence-led investigation of OAuth application and service principal alerts in Defender XDR incidents.",
+  "instructions": "instructions.md",
+  "mcp": {
+    "server_label": "defender",
+    "require_approval": "never",
+    "allowed_tools": [
+      "get_incident",
+      "get_investigation_memory",
+      "get_long_term_memory",
+      "run_named_query",
+      "list_queries",
+      "get_available_data_sources",
+      "get_data_source_schema",
+      "save_agent_run_artifact"
+    ]
+  },
+  "scenario_policy": {
+    "evidence_tools": [
+      "get_incident",
+      "run_named_query"
+    ],
+    "change_triggers": [
+      "alerts",
+      "evidence",
+      "merge",
+      "comments",
+      "reopen",
+      "severity",
+      "agent_revision"
+    ],
+    "incident_write": ""
+  },
+  "a2a_card": {
+    "description": "Read-only investigation of OAuth application and service principal alerts in a Defender incident. Accepts a Defender incident ID, exact alert IDs and, when available, application or service principal IDs from the incident. Returns an incident-update JSON proposal; it never writes to the incident or creates hunting alerts.",
+    "skills": [
+      {
+        "id": "oauth-app-incident-investigation",
+        "name": "OAuth app incident investigation",
+        "description": "Corroborates application credential, consent, privilege, sign-in and Microsoft Graph activity linked to incident alerts.",
+        "tags": [
+          "oauth",
+          "application",
+          "service-principal",
+          "incident-investigation"
+        ],
+        "examples": [
+          "Investigate Defender incident 12345. Assess the assigned OAuth application and service principal alerts using their exact alert and app IDs."
+        ]
+      }
+    ]
+  },
+  "harness_tools": [
+    "filesystem_read",
+    "filesystem_write",
+    "shell",
+    "web",
+    "subagents"
+  ],
+  "scenario": "ps-app-investigation"
+}

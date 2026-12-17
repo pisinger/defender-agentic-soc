@@ -1,0 +1,91 @@
+id: exposure_identity_blast_radius
+title: Blast radius of privileged or recently changed user identities (Exposure Graph)
+description: For users that are critical in the Exposure Graph, or had a role or group membership added in the window, or are
+  passed in upns or identity_ids, walks access edges (member of, has role on, has permissions to, can authenticate as/to, can
+  impersonate as, has credentials of, contains) up to max_hops and ranks the users by reachable critical assets, key vaults,
+  storage, compute and resource scopes. A prioritisation aid; edges show possible access, not use. A run without parameters also feeds the daily exposure_priority footprint ranking (P1 score >= 200, P2 >= 120).
+scenarios:
+- exposure
+- hunting
+- user
+entity_types:
+- user
+tables:
+- ExposureGraphNodes
+- ExposureGraphEdges
+- CloudAppEvents
+default_hours: 168
+max_hours: 720
+footprint: exposure_priority
+params:
+  upns:
+    type: upn[]
+    required: false
+  identity_ids:
+    type: guid[]
+    required: false
+  max_criticality:
+    type: int
+    required: false
+    default: 1
+    min: 0
+    max: 3
+  max_hops:
+    type: int
+    required: false
+    default: 3
+    min: 1
+    max: 3
+  top:
+    type: int
+    required: false
+    default: 50
+    min: 1
+    max: 200
+kql: |-
+  let MaxCrit = {max_criticality};
+  let AccessLabels = dynamic(["member of", "has role on", "has permissions to", "can authenticate as", "can authenticate to",
+      "can impersonate as", "has credentials of", "contains"]);
+  let Scoped = array_length({upns}) > 0 or array_length({identity_ids}) > 0;
+  let Changed = CloudAppEvents
+      | where Timestamp between ({start} .. {end})
+      | where ActionType in ("Add member to role.", "Add eligible member to role.", "Add member to group.", "Add eligible member to group.",
+          "Add owner to group.")
+      | extend R = parse_json(RawEventData)
+      | mv-apply t = R.Target on (summarize Upn = tolower(take_anyif(tostring(t.ID), toint(t.Type) == 5)))
+      | where isnotempty(Upn)
+      | summarize MembershipAdds = count(), LastMembershipAdd = max(Timestamp) by Upn;
+  let Nodes = ExposureGraphNodes
+      | extend CritLevel = toint(NodeProperties.rawData.criticalityLevel.criticalityLevel),
+          Upn = tolower(tostring(NodeProperties.rawData.accountUpn)), ObjectId = tolower(tostring(NodeProperties.rawData.accountObjectId))
+      | project NodeId, NodeName, NodeLabel, CritLevel, Upn, ObjectId;
+  let Start = Nodes
+      | where NodeLabel == "user"
+      | join kind=leftouter Changed on Upn
+      | where (Scoped and (Upn in~ ({upns}) or ObjectId in~ ({identity_ids})))
+          or (not(Scoped) and (CritLevel <= MaxCrit or isnotnull(MembershipAdds)))
+      | project StartId = NodeId, Identity = coalesce(Upn, NodeName), IdentityCrit = CritLevel, MembershipAdds, LastMembershipAdd;
+  let Edges = ExposureGraphEdges
+      | where EdgeLabel in (AccessLabels)
+      | project SourceNodeId, TargetNodeId, EdgeLabel;
+  Edges
+  | make-graph SourceNodeId --> TargetNodeId with Nodes on NodeId
+  | graph-match (s)-[e*1..{max_hops}]->(t)
+      where s.NodeLabel == "user" and not(t.NodeLabel in ("user", "group", "serviceprincipal", "managedidentity", "Microsoft Entra OAuth App"))
+      project StartId = s.NodeId, TId = t.NodeId, TName = t.NodeName, TLabel = t.NodeLabel, TCrit = t.CritLevel, Path = map(e, EdgeLabel)
+  | join kind=inner Start on StartId
+  | summarize Reachable = dcount(TId), CriticalTargets = dcountif(TId, TCrit <= MaxCrit),
+      KeyVaults = dcountif(TId, TLabel == "microsoft.keyvault/vaults"), Storage = dcountif(TId, TLabel == "microsoft.storage/storageaccounts"),
+      Compute = dcountif(TId, TLabel in ("device", "microsoft.compute/virtualmachines")),
+      Scopes = dcountif(TId, TLabel in ("subscriptions", "resourcegroups", "microsoft.resources/subscriptions")),
+      MinHops = min(array_length(Path)), CriticalSample = make_set_if(substring(TName, 0, 80), TCrit <= MaxCrit, 8),
+      TargetTypes = make_set(TLabel, 10), PathSample = take_any(strcat_array(Path, " > "))
+      by Identity, IdentityCrit, MembershipAdds, LastMembershipAdd
+  | extend PriorityScore = min_of(CriticalTargets * 10, 100) + min_of(KeyVaults * 10, 40) + min_of(Storage * 3, 20) + min_of(Compute * 5, 30)
+      + min_of(Scopes * 5, 30) + min_of(Reachable, 30) + iff(isnotnull(MembershipAdds), 25, 0) + (3 - min_of(coalesce(IdentityCrit, 3), 3)) * 10
+  | project Identity, PriorityScore, IdentityCrit, MembershipAdds, LastMembershipAdd, Reachable, CriticalTargets, KeyVaults, Storage, Compute,
+      Scopes, MinHops, CriticalSample, TargetTypes, PathSample
+  | top {top} by PriorityScore desc
+  | extend Priority = case(PriorityScore >= 200, "P1", PriorityScore >= 120, "P2", "P3")
+  | extend Category = "exposure_priority", Name = strcat("user:", Identity), DeviceType = "identity", Score = PriorityScore,
+      Detail = substring(strcat(Priority, " score ", PriorityScore, "; critical targets ", CriticalTargets, "; key vaults ", KeyVaults, "; reachable ", Reachable, "; recent privileged membership adds ", coalesce(MembershipAdds, 0), "; e.g. ", strcat_array(CriticalSample, ", ")), 0, 300)

@@ -1,0 +1,70 @@
+id: network_direct_ip_web
+title: Direct-to-IP web connections from non-browser processes
+description: 'Successful connections on web ports (80, 443, 8080, 8443) to public IPs with no URL, from processes other than
+  browsers, where no device reached the IP in the preceding baseline_days and at most max_devices devices reached it in the
+  window. Binaries with Microsoft Corporation version info in Windows, Program Files and Microsoft app folders are skipped
+  unless include_microsoft is 1 (script hosts and LOLBins are kept). Processes in user-writable folders rank first. RemoteUrl
+  is often empty for normal traffic too, so confirm with the process signer and IP reputation; a lead, not a verdict.'
+scenarios:
+- network
+- hunting
+- device
+entity_types:
+- device
+- ip
+tables:
+- DeviceNetworkEvents
+default_hours: 24
+max_hours: 168
+params:
+  devices:
+    type: device[]
+    required: false
+  exclude_processes:
+    type: text[]
+    required: false
+  include_microsoft:
+    type: int
+    required: false
+    default: 0
+    min: 0
+    max: 1
+  baseline_days:
+    type: int
+    required: false
+    default: 14
+    min: 1
+    max: 23
+  max_devices:
+    type: int
+    required: false
+    default: 2
+    min: 1
+    max: 50
+kql: |-
+  let browsers = dynamic(["msedge.exe", "chrome.exe", "firefox.exe", "iexplore.exe", "opera.exe", "brave.exe", "vivaldi.exe", "safari",
+      "msedgewebview2.exe", "chromium", "chrome", "firefox", "microsoft edge", "google chrome"]);
+  let lolbins = dynamic(["powershell.exe", "pwsh.exe", "rundll32.exe", "regsvr32.exe", "mshta.exe", "wscript.exe", "cscript.exe", "msbuild.exe",
+      "installutil.exe", "certutil.exe", "bitsadmin.exe", "cmd.exe", "dllhost.exe"]);
+  let web = (t0: datetime, t1: datetime) {{
+      DeviceNetworkEvents
+      | where Timestamp between (t0 .. t1)
+      | where ActionType == "ConnectionSuccess" and RemoteIPType == "Public"
+      | where RemotePort in (80, 443, 8080, 8443) and isempty(RemoteUrl)
+  }};
+  let baseline = web({start} - {baseline_days} * 1d, {start}) | summarize by RemoteIP;
+  web({start}, {end})
+  | where tolower(InitiatingProcessFileName) !in (browsers)
+  | where array_length({exclude_processes}) == 0 or InitiatingProcessFileName !in~ ({exclude_processes})
+  | where {include_microsoft} == 1 or InitiatingProcessFileName in~ (lolbins)
+      or not(InitiatingProcessVersionInfoCompanyName == "Microsoft Corporation" and InitiatingProcessFolderPath has_any (@"\windows\", @"\program files", @"\programdata\microsoft\", @"\appdata\local\microsoft\"))
+  | join kind=leftanti baseline on RemoteIP
+  | summarize Connections = count(), FleetDevices = dcount(DeviceId), DeviceNames = make_set(DeviceName, 5), Processes = make_set(tolower(InitiatingProcessFileName), 5),
+      FolderPaths = make_set(InitiatingProcessFolderPath, 3), Companies = make_set(InitiatingProcessVersionInfoCompanyName, 3),
+      Ports = make_set(RemotePort, 4), SampleCommands = make_set(substring(InitiatingProcessCommandLine, 0, 200), 2), First = min(Timestamp), Last = max(Timestamp)
+      by RemoteIP
+  | where FleetDevices <= {max_devices}
+  | where array_length({devices}) == 0 or DeviceNames has_any ({devices})
+  | extend UserWritablePath = tostring(FolderPaths) matches regex @"(?i)(\\users\\|\\appdata\\|\\temp\\|\\programdata\\|\\downloads\\|/tmp/|/dev/shm/|/var/tmp/|/home/)"
+  | order by UserWritablePath desc, FleetDevices asc, Connections desc
+  | take 200

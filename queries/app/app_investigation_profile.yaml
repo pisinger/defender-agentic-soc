@@ -1,0 +1,75 @@
+id: app_investigation_profile
+title: Investigation profile of one or more OAuth apps
+description: 'Drill-down for apps identified by an incident alert or hunt and passed in app_ids (application/client ID or service principal object ID): one row per finding
+  across sections inventory (latest OAuthAppInfo snapshots from the three days before query execution), signins (service
+  principal sign-ins by result and country), graph (top Microsoft Graph request paths), audit (Entra audit operations on or by the
+  app with actors) and alerts (alerts with the app as evidence). Run after a hunt query surfaced the app.'
+scenarios:
+- app
+- hunting
+- incident
+entity_types:
+- app
+tables:
+- OAuthAppInfo
+- EntraIdSpnSignInEvents
+- GraphAPIAuditEvents
+- CloudAppEvents
+- AlertEvidence
+- AlertInfo
+default_hours: 168
+max_hours: 720
+params:
+  app_ids:
+    type: guid[]
+    required: true
+kql: |-
+  let Ids = {app_ids};
+  let Inventory = OAuthAppInfo
+      | where Timestamp between ((now() - 3d) .. now())
+      | where OAuthAppId in~ (Ids) or ServicePrincipalId in~ (Ids)
+      | summarize arg_max(Timestamp, *) by OAuthAppId
+      | mv-apply p = Permissions on (summarize HighPermissions = make_set_if(strcat(tostring(parse_json(tostring(p)).PermissionValue), " (",
+          tostring(parse_json(tostring(p)).PermissionType), ")"), tostring(parse_json(tostring(p)).PrivilegeLevel) == "High", 30), PermCount = count())
+      | mv-apply r = AssignedRoles on (summarize EntraRoles = make_set(tostring(parse_json(tostring(r)).RoleName), 10))
+      | project Section = "inventory", AppId = OAuthAppId, Item = substring(AppName, 0, 120),
+          Detail = substring(strcat("status=", AppStatus, "; privilege=", PrivilegeLevel, "; origin=", AppOrigin, "; publisher=",
+              coalesce(tostring(VerifiedPublisher.displayName), "(unverified)"), "; adminConsent=", tostring(IsAdminConsented), "; consentedUsers=",
+              tostring(ConsentedUsersCount), "; spId=", ServicePrincipalId, "; added=", tostring(AddedOnTime), "; modified=", tostring(LastModifiedTime),
+              "; riskScore=", tostring(RiskScore), "; roles=", strcat_array(EntraRoles, ","), "; highPermissions=", strcat_array(HighPermissions, ",")), 0, 1500),
+          Count = toint(PermCount), First = AddedOnTime, Last = LastUsedTime;
+  let Signins = EntraIdSpnSignInEvents
+      | where Timestamp between ({start} .. {end})
+      | where ApplicationId in~ (Ids) or ServicePrincipalId in~ (Ids)
+      | summarize Count = count(), IPs = dcount(IPAddress), IpSample = make_set(IPAddress, 5), Resources = make_set(ResourceDisplayName, 5),
+          First = min(Timestamp), Last = max(Timestamp) by AppId = ApplicationId, Result = iff(ErrorCode == 0, "success", strcat("error ", ErrorCode)), Country
+      | project Section = "signins", AppId, Item = strcat(Result, " from ", coalesce(Country, "unknown")),
+          Detail = substring(strcat("ips=", IPs, "; sample=", strcat_array(IpSample, ","), "; resources=", strcat_array(Resources, ",")), 0, 600),
+          Count = toint(Count), First, Last;
+  let Graph = GraphAPIAuditEvents
+      | where Timestamp between ({start} .. {end})
+      | where ApplicationId in~ (Ids) or ServicePrincipalId in~ (Ids)
+      | extend Path = replace_regex(tolower(tostring(split(RequestUri, "?")[0])), @"[0-9a-f]{{8}}-[0-9a-f-]{{27}}|[^/]+@[^/]+", "{{id}}")
+      | summarize Count = count(), Failures = countif(toint(ResponseStatusCode) >= 400), IPs = dcount(IpAddress), First = min(Timestamp), Last = max(Timestamp)
+          by AppId = ApplicationId, Request = strcat(RequestMethod, " ", substring(Path, 0, 160))
+      | top 30 by Count desc
+      | project Section = "graph", AppId, Item = Request, Detail = strcat("failures=", Failures, "; ips=", IPs), Count = toint(Count), First, Last;
+  let Audit = CloudAppEvents
+      | where Timestamp between ({start} .. {end})
+      | where Application in ("Microsoft 365", "Microsoft Entra ID", "Azure Active Directory") or ActionType endswith "."
+      | where RawEventData has_any (Ids)
+      | summarize Count = count(), Actors = make_set(coalesce(AccountDisplayName, tostring(RawEventData.UserId)), 5), IPs = make_set(IPAddress, 5),
+          First = min(Timestamp), Last = max(Timestamp) by ActionType
+      | project Section = "audit", AppId = "", Item = ActionType, Detail = substring(strcat("actors=", strcat_array(Actors, ","), "; ips=", strcat_array(IPs, ",")), 0, 600),
+          Count = toint(Count), First, Last;
+  let Alerts = AlertEvidence
+      | where Timestamp between ({start} .. {end})
+      | where OAuthApplicationId in~ (Ids)
+      | join kind=inner (AlertInfo | where Timestamp between ({start} .. {end}) | project AlertId, Title, Severity, Category) on AlertId
+      | summarize Count = dcount(AlertId), First = min(Timestamp), Last = max(Timestamp) by AppId = OAuthApplicationId, Title, Severity, Category
+      | project Section = "alerts", AppId, Item = substring(Title, 0, 150), Detail = strcat("severity=", Severity, "; category=", Category), Count = toint(Count), First, Last;
+  union Inventory, Signins, Graph, Audit, Alerts
+  | extend SectionOrder = case(Section == "inventory", 1, Section == "alerts", 2, Section == "audit", 3, Section == "signins", 4, 5)
+  | order by SectionOrder asc, Count desc
+  | project-away SectionOrder
+  | take 300

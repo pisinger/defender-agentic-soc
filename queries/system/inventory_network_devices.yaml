@@ -1,0 +1,23 @@
+id: inventory_network_devices
+title: Network, IoT and other discovered devices by vendor and model
+description: 'Latest DeviceInfo for non-workstation, non-server device types (network devices, printers, IoT, OT, mobile):
+  vendor, model and OS version with counts. Shows the appliances (firewalls, VPN, switches) threats often target.'
+scenarios:
+- inventory
+- hunting
+entity_types:
+- device
+tables:
+- DeviceInfo
+default_hours: 720
+max_hours: 720
+footprint: network_device
+params: {}
+kql: |-
+  DeviceInfo
+  | where Timestamp between ({start} .. {end})
+  | where DeviceType !in ("Workstation", "Server")
+  | summarize arg_max(Timestamp, DeviceType, Vendor, Model, OSVersion, OSPlatform) by DeviceId
+  | summarize Devices = dcount(DeviceId), LastSeen = max(Timestamp)
+      by Category = "network_device", Name = trim(" ", strcat(iff(isempty(Vendor), "unknown vendor", Vendor), " ", iff(isempty(Model), OSPlatform, Model))), Version = OSVersion, DeviceType
+  | top 200 by Devices desc

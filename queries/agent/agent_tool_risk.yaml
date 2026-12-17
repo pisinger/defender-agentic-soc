@@ -1,0 +1,41 @@
+id: agent_tool_risk
+title: Risky tool use by AI agents
+description: Tools the agents ran, flagged for code execution or file changes, data sent out (mail, messages, uploads, webhooks,
+  HTTP), and tool sources first seen in the window on an agent active before it. (Q50, Q51, Q53)
+scenarios:
+- agent
+entity_types:
+- agent
+tables:
+- CloudAppEvents
+default_hours: 168
+max_hours: 720
+params:
+  agents:
+    type: agent[]
+    required: true
+  baseline_days:
+    type: int
+    required: false
+    default: 23
+    min: 1
+    max: 23
+kql: |-
+  let tools = CloudAppEvents
+      | where Timestamp between (({start} - {baseline_days} * 1d) .. {end})
+      | where ActionType startswith "ExecuteTool"
+      | extend R = parse_json(RawEventData)
+      | extend Agent = tostring(R.AgentName), Tool = tostring(R.ToolName), ToolType = tostring(R.ToolType)
+      | where Agent in~ ({agents}) or tostring(R.AgentId) in ({agents})
+      | extend Source = case(Tool has ".", tostring(split(Tool, ".")[0]), Tool matches regex @"^[A-Za-z0-9_]+-[A-Za-z]", tostring(split(Tool, "-")[0]), strcat("(", ToolType, ")"));
+  let agentFirst = tools | summarize AgentFirst = min(Timestamp) by Agent;
+  tools
+  | where Timestamp >= {start}
+  | extend CodeExec = Tool matches regex @"(?i)(^|[._-])(bash|sh|shell|pwsh|powershell|python|code_interpreter|apply_patch|run_command|exec|write_file|create_file|edit_file)($|[._-])",
+      DataOut = Tool matches regex @"(?i)(send|reply|forward|webhook|upload|share_?(file|link)|post_?message|http_?request)"
+  | summarize Runs = count(), CodeExecRuns = countif(CodeExec), DataOutRuns = countif(DataOut), Tools = make_set(Tool, 10), First = min(Timestamp), Last = max(Timestamp) by Agent, Source, ToolType
+  | join kind=leftouter (tools | where Timestamp < {start} | distinct Agent, Source | extend Known = true) on Agent, Source
+  | join kind=leftouter agentFirst on Agent
+  | extend NewSourceOnEstablishedAgent = isempty(Known) and AgentFirst < {start}
+  | project Agent, Source, ToolType, Runs, CodeExecRuns, DataOutRuns, NewSourceOnEstablishedAgent, Tools, First, Last
+  | order by NewSourceOnEstablishedAgent desc, CodeExecRuns desc, DataOutRuns desc

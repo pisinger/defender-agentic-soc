@@ -1,0 +1,53 @@
+id: email_qr_and_attachment_links
+title: Delivered mail whose links hide in QR codes or attachments
+description: Inbound delivered mail with URLs extracted from a QR code image, or with links only inside an attachment (PDF, Office,
+  HTML) and none in the body, grouped by URL domain with first-contact senders, credential-lure subject wording and verdicts. QR and attachment-only
+  links move the click to a phone or outside Safe Links rewriting, a common credential-phishing pattern; signed documents
+  and invoices from known partners also match.
+scenarios:
+- email
+- hunting
+entity_types:
+- url
+- domain
+- user
+tables:
+- EmailUrlInfo
+- EmailEvents
+default_hours: 168
+max_hours: 720
+params:
+  upns:
+    type: upn[]
+    required: false
+kql: |-
+  let lure = dynamic(["password", "mfa", "2fa", "multi-factor", "authenticator", "verify", "verification", "expire", "expiring", "suspend",
+      "unlock", "sign in", "signin", "login", "voicemail", "voice message", "shared a document", "shared with you", "docusign", "e-sign",
+      "payroll", "salary", "bonus", "benefits", "invoice", "scan", "qr", "action required", "urgent", "security alert", "mailbox"]);
+  let links = EmailUrlInfo
+      | where Timestamp between ({start} .. {end})
+      | where UrlLocation in ("QRCode", "Attachment")
+      | summarize Locations = make_set(UrlLocation), Urls = make_set(substring(Url, 0, 200), 3) by NetworkMessageId, UrlDomain = tolower(UrlDomain);
+  let bodyLinks = EmailUrlInfo
+      | where Timestamp between ({start} .. {end})
+      | where UrlLocation == "Body"
+      | distinct NetworkMessageId
+      | extend HasBodyLinks = true;
+  EmailEvents
+  | where Timestamp between ({start} .. {end})
+  | where EmailDirection == "Inbound" and DeliveryAction == "Delivered"
+  | where array_length({upns}) == 0 or RecipientEmailAddress in~ ({upns})
+  | join kind=inner links on NetworkMessageId
+  | join kind=leftouter bodyLinks on NetworkMessageId
+  | extend Lure = Subject has_any (lure), Qr = set_has_element(Locations, "QRCode"), Threat = coalesce(ThreatTypes, OriginalThreatTypes)
+  | where Qr or isnull(HasBodyLinks)
+  | summarize Messages = dcount(NetworkMessageId), Recipients = dcount(RecipientEmailAddress), QrMessages = dcountif(NetworkMessageId, Qr),
+      LureSubjects = dcountif(NetworkMessageId, Lure), FirstContact = dcountif(NetworkMessageId, IsFirstContact),
+      Senders = make_set(SenderFromAddress, 5), SenderDomains = dcount(SenderFromDomain), SampleUrls = make_set(Urls, 5),
+      Threats = make_set_if(Threat, isnotempty(Threat), 3), LatestLocations = make_set(LatestDeliveryLocation, 3),
+      SampleRecipients = make_set(RecipientEmailAddress, 5), SampleSubjects = make_set(substring(Subject, 0, 120), 3),
+      First = min(Timestamp), Last = max(Timestamp) by UrlDomain
+  | extend Score = iff(QrMessages > 0, 2, 0) + iff(LureSubjects > 0, 2, 0) + iff(FirstContact > 0, 1, 0) + iff(array_length(Threats) > 0, 2, 0)
+      + iff(Recipients >= 3, 1, 0)
+  | order by Score desc, Recipients desc
+  | take 200

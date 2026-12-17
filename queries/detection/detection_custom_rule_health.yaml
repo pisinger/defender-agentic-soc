@@ -1,0 +1,69 @@
+id: detection_custom_rule_health
+title: Custom and analytics rule output health
+description: 'Per custom detection and Sentinel analytics rule (alert title with numbers and account names normalized):
+  alerts, active days, peak and average per active day, alerts in the last 7 days, days since last fire, and entities the
+  rule alerts on repeatedly (on at least repeat_days distinct days). Status flags rules silent for 7 or more days and rules
+  that mostly re-alert the same entities. Rules that never fired in the window do not appear; compare with defender_admin_custom_detections
+  or the rule inventory. Join with get_closed_incident_history for analyst verdicts before tuning. Defender for Cloud sample alerts are excluded.'
+scenarios:
+- detection
+- hunting
+entity_types:
+- alert
+tables:
+- AlertInfo
+- AlertEvidence
+default_hours: 720
+max_hours: 720
+params:
+  repeat_days:
+    type: int
+    required: false
+    default: 3
+    min: 2
+    max: 30
+kql: |-
+  let alerts = AlertInfo
+      | where Timestamp between ({start} .. {end})
+      | where Title !startswith "[SAMPLE ALERT]"
+      | where DetectionSource in~ ("Custom detection", "Scheduled Alerts", "NRT Alerts", "Custom TI")
+          or (ServiceSource == "Microsoft Sentinel" and DetectionSource != "Manual")
+      | summarize arg_min(Timestamp, Title, ServiceSource, DetectionSource, Severity) by AlertId
+      | extend Rule = replace_regex(replace_regex(Title, @"[^\s@]+@[^\s@]+", "<account>"), @"[0-9]+", "#");
+  let repeats = AlertEvidence
+      | where Timestamp between ({start} .. {end})
+      | where EvidenceRole == "Impacted" or EntityType in ("User", "Mailbox", "Machine", "CloudResource", "AIAgent")
+      | extend Entity = tolower(case(
+          EntityType in ("User", "Mailbox"), coalesce(AccountUpn, AccountObjectId, AccountSid, AccountName),
+          EntityType == "Machine", coalesce(DeviceName, DeviceId),
+          EntityType == "Ip", RemoteIP,
+          EntityType == "Url", RemoteUrl,
+          EntityType in ("File", "Process"), coalesce(SHA256, SHA1, FileName),
+          coalesce(AccountUpn, DeviceName, RemoteIP, RemoteUrl, SHA256, FileName, Application, ResourceID, CloudResource, OAuthApplicationId)))
+      | where isnotempty(Entity)
+      | distinct AlertId, Entity = strcat(EntityType, ":", Entity)
+      | join kind=inner (alerts | project AlertId, Rule, DetectionSource, Timestamp) on AlertId
+      | summarize EntityAlerts = dcount(AlertId), EntityDays = dcount(startofday(Timestamp)) by Rule, DetectionSource, Entity
+      | summarize Entities = dcount(Entity), RepeatEntities = dcountif(Entity, EntityDays >= {repeat_days}),
+          RepeatEntityAlerts = sumif(EntityAlerts, EntityDays >= {repeat_days}),
+          TopRepeatEntities = make_set_if(substring(Entity, 0, 100), EntityDays >= {repeat_days}, 5) by Rule, DetectionSource;
+  let daily = alerts
+      | summarize N = dcount(AlertId) by Rule, DetectionSource, Day = startofday(Timestamp)
+      | summarize ActiveDays = count(), PeakPerDay = max(N) by Rule, DetectionSource;
+  alerts
+  | summarize Alerts = dcount(AlertId), Last7d = dcountif(AlertId, Timestamp > {end} - 7d), First = min(Timestamp), Last = max(Timestamp),
+      Severities = make_set(Severity), ServiceSource = take_any(ServiceSource), Titles = make_set(substring(Title, 0, 120), 3)
+      by Rule, DetectionSource
+  | join kind=inner daily on Rule, DetectionSource
+  | join kind=leftouter repeats on Rule, DetectionSource
+  | extend DaysSinceLast = round(({end} - Last) / 1d, 1), AvgPerActiveDay = round(todouble(Alerts) / ActiveDays, 1),
+      RepeatEntityAlertPct = round(100.0 * coalesce(RepeatEntityAlerts, 0) / Alerts, 0)
+  | extend Status = case(
+      DaysSinceLast >= 7, "silent 7+ days",
+      RepeatEntities > 0 and RepeatEntityAlertPct >= 50, "mostly repeats the same entities",
+      PeakPerDay >= 5 * AvgPerActiveDay and PeakPerDay >= 20, "bursty",
+      "ok")
+  | project Rule = substring(Rule, 0, 150), ServiceSource, DetectionSource, Status, Alerts, Last7d, ActiveDays, PeakPerDay, AvgPerActiveDay,
+      First, Last, DaysSinceLast, Entities, RepeatEntities, RepeatEntityAlertPct, TopRepeatEntities, Severities, Titles
+  | order by Status asc, Alerts desc
+  | take 300

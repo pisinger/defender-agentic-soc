@@ -1,0 +1,30 @@
+id: agent_identity_signins
+title: Sign-ins of agent identities
+description: 'Service principal sign-ins of the agent identities (first element of ServicePrincipalId or ApplicationId): IPs,
+  resources, failures, and IPs not seen in the preceding 14 days. (Q4, Q34 in XDR form)'
+scenarios:
+- agent
+entity_types:
+- agent
+tables:
+- EntraIdSpnSignInEvents
+default_hours: 168
+max_hours: 720
+params:
+  identity_ids:
+    type: guid[]
+    required: true
+kql: |-
+  let s = EntraIdSpnSignInEvents
+      | where Timestamp between (({start} - 14d) .. {end})
+      | extend Id = tostring(split(ServicePrincipalId, "||")[0])
+      | where Id in ({identity_ids}) or ApplicationId in ({identity_ids});
+  let known = s | where Timestamp < {start} | distinct Id, IPAddress;
+  s
+  | where Timestamp >= {start}
+  | summarize SignIns = count(), Failures = countif(ErrorCode != 0), Resources = make_set(ResourceDisplayName, 6), First = min(Timestamp), Last = max(Timestamp)
+      by Id, ServicePrincipalName, IPAddress, Country
+  | join kind=leftouter (known | extend Known = true) on Id, IPAddress
+  | extend NewIp = isempty(Known)
+  | project Id, ServicePrincipalName, IPAddress, Country, NewIp, SignIns, Failures, Resources, First, Last
+  | order by NewIp desc, SignIns desc

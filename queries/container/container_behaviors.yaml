@@ -1,0 +1,30 @@
+id: container_behaviors
+title: Kubernetes behavioral detections
+description: 'BehaviorInfo rows with Container or Kubernetes categories or K8S_ / K8S.NODE_ action types (drift blocked, malware
+  blocked), with their BehaviorEntities: action type, description, categories, techniques, entity types and roles, truncated
+  entity fields. Preview table, often empty. (Q16)'
+scenarios:
+- container
+entity_types:
+- cloud
+tables:
+- BehaviorInfo
+- BehaviorEntities
+default_hours: 720
+max_hours: 720
+params: {}
+kql: |-
+  BehaviorInfo
+  | where Timestamp between ({start} .. {end})
+  | where Categories has "Container" or Categories has "Kubernetes"
+      or ActionType has_any ("K8S.NODE_DriftBlocked", "K8S.NODE_MalwareBlocked", "K8S.NODE_", "K8S_")
+  | join kind=inner (
+      BehaviorEntities
+      | where Timestamp between ({start} .. {end})
+      | project BehaviorId, EntityType, EntityRole, EntityFields = AdditionalFields
+  ) on BehaviorId
+  | summarize Timestamp = min(Timestamp), Entities = make_set(strcat(EntityType, ":", EntityRole), 10),
+      EntityFields = make_set(substring(tostring(EntityFields), 0, 400), 5)
+      by BehaviorId, ActionType, Description, Categories, AttackTechniques
+  | order by Timestamp desc
+  | take 100

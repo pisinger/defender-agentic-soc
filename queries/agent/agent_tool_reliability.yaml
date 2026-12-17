@@ -1,0 +1,55 @@
+id: agent_tool_reliability
+title: Failing and slow AI agent tool and inference calls
+description: Per agent and tool, calls with error fields set (ErrorCode, ErrorMessage, ErrorType) and call duration (p95, max,
+  calls at or above a slow threshold) from Agent 365 audit; repeated failures or durations near a fixed ceiling point to broken
+  tools, timeouts or blocked calls, not to malice by themselves. Adapted from queries/foundry-agent-hunting.md Q5 and Q7.
+scenarios:
+- agent
+- hunting
+entity_types:
+- agent
+tables:
+- CloudAppEvents
+default_hours: 168
+max_hours: 720
+params:
+  agents:
+    type: agent[]
+    required: false
+  slow_seconds:
+    type: int
+    required: false
+    default: 120
+    min: 5
+    max: 3600
+  min_calls:
+    type: int
+    required: false
+    default: 3
+    min: 1
+    max: 1000
+kql: |-
+  CloudAppEvents
+  | where Timestamp between ({start} .. {end})
+  | where ActionType startswith "ExecuteTool" or ActionType in ("InferenceCall", "InvokeAgent")
+  | extend R = parse_json(RawEventData)
+  | extend Agent = coalesce(tostring(R.AgentName), tostring(R.TargetAgentName)), AgentId = coalesce(tostring(R.AgentId), tostring(R.TargetAgentId))
+  | where isnotempty(Agent) or isnotempty(AgentId)
+  | where array_length({agents}) == 0 or Agent in~ ({agents}) or AgentId in ({agents})
+  | extend Tool = case(ActionType == "InferenceCall", "(inference)", ActionType == "InvokeAgent", "(invoke agent)", tostring(R.ToolName)),
+      ErrorCode = tostring(R.ErrorCode),
+      ErrorType = coalesce(tostring(R.ErrorType), tostring(R.CopilotEventData.ErrorType)),
+      ErrorMessage = coalesce(tostring(R.ErrorMessage), tostring(R.CopilotEventData.ErrorMessage)),
+      DurationSec = datetime_diff('second', todatetime(R.CompletionTime), todatetime(R.CreationTime))
+  | extend Failed = isnotempty(ErrorCode) or isnotempty(ErrorType) or isnotempty(ErrorMessage)
+  | summarize Calls = count(), Failures = countif(Failed), ErrorCodes = make_set_if(strcat(ErrorCode, "/", ErrorType), Failed, 5),
+      SampleError = take_anyif(substring(ErrorMessage, 0, 160), Failed),
+      P95Sec = percentile(DurationSec, 95), MaxSec = max(DurationSec), SlowCalls = countif(DurationSec >= {slow_seconds}),
+      LastFailure = maxif(Timestamp, Failed), Last = max(Timestamp)
+      by Agent, ActionType, Tool
+  | where Calls >= {min_calls}
+  | where Failures > 0 or SlowCalls > 0
+  | extend FailurePct = round(100.0 * Failures / Calls, 1)
+  | project Agent, ActionType, Tool, Calls, Failures, FailurePct, ErrorCodes, SampleError, SlowCalls, P95Sec, MaxSec, LastFailure, Last
+  | order by Failures desc, SlowCalls desc
+  | take 300

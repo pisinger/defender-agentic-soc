@@ -1,0 +1,32 @@
+id: container_recommendations
+title: Defender for Cloud recommendations per cluster (Exposure Graph)
+description: 'MDC security, management and auditing recommendations affecting AKS / Arc clusters, per cluster: counts per
+  type and the top recommendation names. Azure-only (EKS/GKE return nothing). Structural risk, not runtime evidence. (QRECOMMEND)'
+scenarios:
+- container
+entity_types:
+- cloud
+tables:
+- ExposureGraphEdges
+default_hours: 24
+max_hours: 720
+state_table: true
+params:
+  clusters:
+    type: text[]
+    required: false
+kql: |-
+  let K8sTypes = dynamic(["microsoft.containerservice/managedclusters", "microsoft.kubernetes/connectedclusters"]);
+  ExposureGraphEdges
+  | where EdgeLabel == "affecting"
+  | where SourceNodeLabel in ("mdcSecurityRecommendation", "mdcManagementRecommendation", "mdcAuditingRecommendation")
+  | where TargetNodeLabel in (K8sTypes)
+  | where array_length({clusters}) == 0 or TargetNodeName in~ ({clusters})
+  | extend RecType = case(
+      SourceNodeLabel == "mdcSecurityRecommendation", "Security",
+      SourceNodeLabel == "mdcManagementRecommendation", "Management",
+      "Auditing")
+  | summarize RecCount = count(), SecurityRecs = countif(RecType == "Security"), MgmtRecs = countif(RecType == "Management"),
+      AuditRecs = countif(RecType == "Auditing"), TopRecs = make_set(SourceNodeName, 10)
+      by ClusterName = TargetNodeName, ClusterType = TargetNodeLabel
+  | order by SecurityRecs desc, RecCount desc
