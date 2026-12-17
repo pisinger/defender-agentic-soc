@@ -65,7 +65,7 @@ GRAPH_BETA = "https://graph.microsoft.com/beta"
 
 def _service_name(host):
     host = (host or "").lower()
-    if host.endswith("graph.microsoft.com"): return "Microsoft Graph"
+    if host == "graph.microsoft.com": return "Microsoft Graph"
     if host in ("api.loganalytics.io", "api.loganalytics.azure.com"): return "Azure Monitor Logs"
     return "Upstream API"
 
