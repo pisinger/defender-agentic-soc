@@ -9,6 +9,8 @@ PostgreSQL stores investigation checkpoints, reusable evidence, tenant context, 
 
 ## Architecture
 
+![Defender Agentic SOC principles](docs/defender-agentic-soc-principles.svg)
+
 ![Foundry agents, Azure Functions MCP, PostgreSQL, and optional Logic Apps](docs/architecture.svg)
 
 | Component | Responsibility |
