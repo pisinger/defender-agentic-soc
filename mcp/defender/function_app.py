@@ -843,10 +843,20 @@ async def _incident_live(incident_id):
     incident["entities"] = _incident_entities(incident["alerts"])
     return incident
 
+# One leftmost pass over KQL: verbatim strings (@"..", backslash is literal), normal strings, comments. A single pass
+# keeps "//" inside a string (URLs) and quotes inside a comment ("doesn't") from being misread.
+_KQL_TOKEN = re.compile(r'@"(?:[^"]|"")*"|@\'(?:[^\']|\'\')*\'|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|//[^\r\n]*')
+
+
+def _kql_code(query):
+    """KQL with string literals replaced by "" and comments by a space, for structural checks only."""
+    return _KQL_TOKEN.sub(lambda m: " " if m.group(0).startswith("//") else '""', query)
+
+
 def _single_query(query):
-    # One query = optional `let` statements + one tabular expression. Semicolons inside string literals
-    # are ignored; any other statement before the last one is rejected.
-    code = re.sub(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', '""', query)
+    # One query = optional `let` statements + one tabular expression. Semicolons inside string literals and
+    # comments are ignored; any other statement before the last one is rejected.
+    code = _kql_code(query)
     statements = [part.strip() for part in code.split(";")]
     if statements and not statements[-1]:
         statements.pop()
@@ -997,8 +1007,7 @@ async def _run_hunting_query(args, allow_unbounded, allow_multi_source, memory_q
         raise ValueError("externaldata is not allowed in the general hunting tool")
 
     # Do not let comments or string literals impersonate a time predicate or a table reference.
-    query_code = re.sub(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', '""', query)
-    query_code = re.sub(r"(?ms)/\*.*?\*/|//[^\r\n]*", " ", query_code)
+    query_code = re.sub(r"(?ms)/\*.*?\*/", " ", _kql_code(query))
     if not allow_multi_source and re.search(r"(?i)(?:\|\s*)?\b(?:join|union)\b", query_code):
         raise ValueError("Free-form hunting queries must use one explicit table source; use a vetted named query for joins or unions")
 

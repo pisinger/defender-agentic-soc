@@ -46,8 +46,11 @@ kql: |-
       "msedgewebview2.exe", "chromium", "chrome", "firefox", "microsoft edge", "google chrome"]);
   let lolbins = dynamic(["powershell.exe", "pwsh.exe", "rundll32.exe", "regsvr32.exe", "mshta.exe", "wscript.exe", "cscript.exe", "msbuild.exe",
       "installutil.exe", "certutil.exe", "bitsadmin.exe", "cmd.exe", "dllhost.exe"]);
+  // One bounded source for baseline and window; the function narrows it to each range.
+  let NetSource = DeviceNetworkEvents
+      | where Timestamp between (({start} - {baseline_days} * 1d) .. {end});
   let web = (t0: datetime, t1: datetime) {{
-      DeviceNetworkEvents
+      NetSource
       | where Timestamp between (t0 .. t1)
       | where ActionType == "ConnectionSuccess" and RemoteIPType == "Public"
       | where RemotePort in (80, 443, 8080, 8443) and isempty(RemoteUrl)

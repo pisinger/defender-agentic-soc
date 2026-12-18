@@ -36,8 +36,11 @@ kql: |-
       "certutil.exe", "bitsadmin.exe", "msbuild.exe", "installutil.exe", "cmstp.exe", "wmic.exe", "msxsl.exe", "hh.exe", "regasm.exe", "regsvcs.exe",
       "cmd.exe", "msiexec.exe", "winword.exe", "excel.exe", "powerpnt.exe", "onenote.exe", "mspub.exe", "msaccess.exe", "eqnedt32.exe",
       "python.exe", "pythonw.exe", "node.exe", "java.exe", "javaw.exe", "curl.exe", "wget.exe"]);
+  // One bounded source for baseline and window; the function narrows it to each range.
+  let NetSource = DeviceNetworkEvents
+      | where Timestamp between (({start} - {baseline_days} * 1d) .. {end});
   let conns = (t0: datetime, t1: datetime) {{
-      DeviceNetworkEvents
+      NetSource
       | where Timestamp between (t0 .. t1)
       | where ActionType == "ConnectionSuccess" and RemoteIPType == "Public"
       | where InitiatingProcessFileName in~ (procs)

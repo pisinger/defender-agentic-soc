@@ -32,8 +32,11 @@ params:
     max: 10000
 kql: |-
   let nonpublic = dynamic(["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "169.254.0.0/16", "100.64.0.0/10", "224.0.0.0/3", "0.0.0.0/8"]);
+  // One bounded source for baseline and window; the function narrows it to each range.
+  let NetSource = DeviceNetworkEvents
+      | where Timestamp between (({start} - {baseline_days} * 1d) .. {end});
   let conns = (t0: datetime, t1: datetime) {{
-      DeviceNetworkEvents
+      NetSource
       | where Timestamp between (t0 .. t1)
       | where ActionType in ("ConnectionSuccess", "ConnectionSuccessAggregatedReport")
       | where array_length({devices}) == 0 or DeviceName in~ ({devices})

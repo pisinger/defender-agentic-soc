@@ -26,7 +26,7 @@ params:
 kql: |-
   let Ids = {app_ids};
   let Inventory = OAuthAppInfo
-      | where Timestamp between ((now() - 3d) .. now())
+      | where Timestamp > ago(3d)
       | where OAuthAppId in~ (Ids) or ServicePrincipalId in~ (Ids)
       | summarize arg_max(Timestamp, *) by OAuthAppId
       | mv-apply p = Permissions on (summarize HighPermissions = make_set_if(strcat(tostring(parse_json(tostring(p)).PermissionValue), " (",

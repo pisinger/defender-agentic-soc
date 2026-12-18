@@ -28,8 +28,11 @@ params:
     max: 23
 kql: |-
   let services = dynamic({{"22": "SSH", "445": "SMB", "3389": "RDP", "5900": "VNC", "5985": "WinRM", "5986": "WinRM-TLS"}});
+  // One bounded source for baseline and window; the function narrows it to each range.
+  let NetSource = DeviceNetworkEvents
+      | where Timestamp between (({start} - {baseline_days} * 1d) .. {end});
   let admin = (t0: datetime, t1: datetime) {{
-      DeviceNetworkEvents
+      NetSource
       | where Timestamp between (t0 .. t1)
       | where ActionType in ("ConnectionSuccess", "ConnectionSuccessAggregatedReport")
       | where RemotePort in (22, 445, 3389, 5900, 5985, 5986)

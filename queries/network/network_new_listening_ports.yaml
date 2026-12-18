@@ -25,8 +25,11 @@ params:
     min: 1
     max: 23
 kql: |-
+  // One bounded source for baseline and window; the function narrows it to each range.
+  let NetSource = DeviceNetworkEvents
+      | where Timestamp between (({start} - {baseline_days} * 1d) .. {end});
   let listen = (t0: datetime, t1: datetime) {{
-      DeviceNetworkEvents
+      NetSource
       | where Timestamp between (t0 .. t1)
       | where ActionType == "ListeningConnectionCreated"
       | where isnotempty(LocalPort) and LocalIP !in ("127.0.0.1", "::1") and LocalIP !startswith "127."
