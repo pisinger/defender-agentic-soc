@@ -1,6 +1,6 @@
 {
   "name": "ps-incident-orchestrator",
-  "model": "gpt-6.1-sol",
+  "model": "gpt-6.1-terra",
   "description": "Incident orchestrator and lead investigator: investigates a Defender XDR incident in the main session (timeline, IoC spread, alerts no specialist owns), delegates domain alerts to the specialist agents over A2A, and merges all findings into one verdict and one incident-update proposal.",
   "instructions": "instructions.md",
   "mcp": {

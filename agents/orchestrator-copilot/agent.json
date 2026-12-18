@@ -1,6 +1,6 @@
 {
   "name": "ps-incident-orchestrator-copilot",
-  "model": "gpt-6.1-sol",
+  "model": "gpt-6.1-terra",
   "description": "On-demand incident orchestrator and lead investigator using the Microsoft Copilot harness for lab evaluation; investigates the incident itself, delegates domain alerts to the same specialist agents and merges their findings.",
   "instructions": "instructions.md",
   "mcp": {

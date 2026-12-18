@@ -1,6 +1,6 @@
 {
   "name": "ps-hunter-email",
-  "model": "gpt-6.1-sol",
+  "model": "gpt-6.1-terra",
   "description": "Proactive, evidence-led hunting for phishing that reached users and business email compromise across Defender for Office 365 and mailbox audit telemetry.",
   "instructions": "instructions.md",
   "mcp": {

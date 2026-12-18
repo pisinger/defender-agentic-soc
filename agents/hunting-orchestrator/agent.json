@@ -1,6 +1,6 @@
 {
   "name": "ps-hunting-orchestrator",
-  "model": "gpt-6.1-sol",
+  "model": "gpt-6.1-terra",
   "description": "Coordinates focused proactive hunts across user identity, OAuth apps, email, threat intelligence, secret access, containers, and AI-agent activity; delegates only relevant scopes and merges evidence without incident write-back.",
   "instructions": "instructions.md",
   "mcp": {

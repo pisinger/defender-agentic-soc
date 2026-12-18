@@ -1,6 +1,6 @@
 {
   "name": "ps-hunter-secrets",
-  "model": "gpt-6.1-sol",
+  "model": "gpt-6.1-terra",
   "description": "Proactive hunting and on-demand investigation of secret access: Azure Key Vault reads of rarely used secrets, new callers, bulk retrieval, probing, backups and purges, vault access changes, Key Vault token issuance, storage key and SAS use, managed identity token requests, Kubernetes secret reads, endpoint secret retrieval and AWS/GCP secret reads.",
   "instructions": "instructions.md",
   "mcp": {

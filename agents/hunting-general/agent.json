@@ -1,6 +1,6 @@
 {
   "name": "ps-hunter-general",
-  "model": "gpt-6.1-sol",
+  "model": "gpt-6.1-terra",
   "description": "Proactive tenant-led security hunting across Defender telemetry, with alerts for corroborated high- or medium-confidence findings and targeted queued follow-ups.",
   "instructions": "instructions.md",
   "mcp": {

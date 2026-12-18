@@ -1,6 +1,6 @@
 {
   "name": "ps-hunter-apps",
-  "model": "gpt-6.1-sol",
+  "model": "gpt-6.1-terra",
   "description": "Proactive hunting and on-demand investigation of OAuth applications and service principals: highly privileged or anomalous apps, consent and credential changes, and app sign-in and Graph activity across Defender telemetry.",
   "instructions": "instructions.md",
   "mcp": {

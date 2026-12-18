@@ -1,6 +1,6 @@
 {
   "name": "ps-hunter-campaign",
-  "model": "gpt-6.1-sol",
+  "model": "gpt-6.1-terra",
   "description": "Temporary, topic-scoped proactive threat hunts with campaign-specific PostgreSQL query memory and gated Defender alerts.",
   "instructions": "instructions.md",
   "mcp": {

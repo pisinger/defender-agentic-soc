@@ -1,6 +1,6 @@
 {
   "name": "ps-exposure-prioritizer",
-  "model": "gpt-6.1-sol",
+  "model": "gpt-6.1-terra",
   "description": "Daily read-only ranking of devices, identities and applications by blast radius combined with current weaknesses and activity (exploitable CVEs, privileged-group changes, risky apps, active alerts), producing a prioritised worklist. No alerts or tenant changes.",
   "instructions": "instructions.md",
   "mcp": {

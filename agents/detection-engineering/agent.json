@@ -1,6 +1,6 @@
 {
   "name": "ps-detection-engineer",
-  "model": "gpt-6.1-sol",
+  "model": "gpt-6.1-terra",
   "description": "Weekly read-only detection engineering review: finds noisy, silent and duplicate detections, MITRE ATT&CK coverage gaps relevant to the tenant, and alerts with poor evidence; proposes tuning and new custom detection drafts validated by bounded dry runs for human review. Never changes rules.",
   "instructions": "instructions.md",
   "mcp": {

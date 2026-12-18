@@ -1,6 +1,6 @@
 {
   "name": "ps-hunter-threat-intel",
-  "model": "gpt-6.1-sol",
+  "model": "gpt-6.1-terra",
   "description": "Threat-led hunting: takes a supplied threat, actor, CVE or technique, or selects exploitable CVEs and exposed products from the tenant footprint, sweeps validated indicators and tests the threat's behaviour with bounded Defender queries.",
   "instructions": "instructions.md",
   "mcp": {

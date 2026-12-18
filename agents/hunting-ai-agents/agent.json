@@ -1,6 +1,6 @@
 {
   "name": "ps-hunter-ai-agents",
-  "model": "gpt-6.1-sol",
+  "model": "gpt-6.1-terra",
   "description": "Proactive hunting for suspicious AI-agent runtime, prompt, tool, identity, and permission activity in Defender telemetry.",
   "instructions": "instructions.md",
   "mcp": {

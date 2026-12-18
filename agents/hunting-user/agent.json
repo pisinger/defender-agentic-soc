@@ -1,6 +1,6 @@
 {
   "name": "ps-hunter-user",
-  "model": "gpt-6.1-sol",
+  "model": "gpt-6.1-terra",
   "description": "Proactive, evidence-led hunting for suspicious user and identity activity across Defender telemetry.",
   "instructions": "instructions.md",
   "mcp": {

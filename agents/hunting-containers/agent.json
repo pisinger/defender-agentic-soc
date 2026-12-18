@@ -1,6 +1,6 @@
 {
   "name": "ps-hunter-containers",
-  "model": "gpt-6.1-sol",
+  "model": "gpt-6.1-terra",
   "description": "Proactive hunting for Kubernetes and container threats; begins by checking CloudProcessEvents for identifiable cluster activity in the last 24 hours.",
   "instructions": "instructions.md",
   "mcp": {
