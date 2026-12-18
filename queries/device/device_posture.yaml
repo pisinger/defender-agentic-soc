@@ -2,7 +2,8 @@ id: device_posture
 title: Device security posture score (Defender Vulnerability Management)
 description: 'Per device: impact-weighted secure-configuration score 0-100 (passed impact / applicable impact over the latest
   assessment of each configuration) with rating strong (>=80) / fair (60-79) / weak (<60) / unknown, applicable and failed
-  configuration counts, failed high-impact (>=8) count, top 5 failed controls by impact (name, category, impact), tamper protection
+  configuration counts, failed high-impact (>=8) count, top 5 failed controls by impact (name, category, impact), every failed
+  Attack Surface Reduction rule (AsrGaps as "scid-25xx: rule name"; AsrApplicable, AsrFailed), tamper protection
   and real-time protection (from their secure-configuration checks: on / off / unknown), antivirus mode (DeviceTvmInfoGathering
   AvMode: 0 active, 1 passive, 2 disabled, 3 other, 4 EDR block) and signature currency, sensor health, onboarding, exposure
   level, internet-facing, critical / high / exploitable CVE counts with max CVSS, and unhealthy Defender for Cloud recommendations
@@ -40,7 +41,7 @@ kql: |-
       | where DeviceId in (Ids)
       | summarize arg_max(Timestamp, ConfigurationCategory, ConfigurationImpact, IsCompliant, IsApplicable) by DeviceId, ConfigurationId
       | where IsApplicable == 1
-      | join kind=leftouter (DeviceTvmSecureConfigurationAssessmentKB | project ConfigurationId, ConfigurationName) on ConfigurationId);
+      | join kind=leftouter (DeviceTvmSecureConfigurationAssessmentKB | project ConfigurationId, ConfigurationName, ConfigurationSubcategory) on ConfigurationId);
   let Score = Cfg
       | summarize LastAssessed = max(Timestamp), ApplicableConfigs = count(), FailedConfigs = countif(IsCompliant == 0),
           FailedHighImpact = countif(IsCompliant == 0 and ConfigurationImpact >= 8), TotalImpact = sum(ConfigurationImpact),
@@ -54,6 +55,11 @@ kql: |-
       | extend Rn = row_number(1, prev(DeviceId) != DeviceId)
       | where Rn <= 5
       | summarize TopGaps = make_list(strcat(coalesce(ConfigurationName, ConfigurationId), " (", ConfigurationCategory, ", impact ", ConfigurationImpact, ")"), 5) by DeviceId;
+  // Every failed Attack Surface Reduction rule (not only the top 5), with its stable scid, for grouped posture tasks.
+  let Asr = Cfg
+      | where ConfigurationSubcategory == "Attack Surface Reduction"
+      | summarize AsrApplicable = count(), AsrFailed = countif(IsCompliant == 0),
+          AsrGaps = make_set_if(strcat(ConfigurationId, ": ", coalesce(ConfigurationName, ConfigurationId)), IsCompliant == 0, 20) by DeviceId;
   let Av = DeviceTvmInfoGathering
       | where Timestamp between ({start} .. {end})
       | where DeviceId in (Ids)
@@ -82,6 +88,7 @@ kql: |-
   Info
   | join kind=leftouter Score on DeviceId
   | join kind=leftouter Gaps on DeviceId
+  | join kind=leftouter Asr on DeviceId
   | join kind=leftouter Av on DeviceId
   | join kind=leftouter Vulns on DeviceId
   | join kind=leftouter Mdc on DeviceId
@@ -91,6 +98,7 @@ kql: |-
       RealTimeProtection = case(RtpOff > 0, "off", RtpOn > 0, "on", "unknown"),
       AvMode = coalesce(AvMode, "unknown")
   | project DeviceName, DeviceId, OSPlatform, PostureScore, Rating, ApplicableConfigs, FailedConfigs, FailedHighImpact, TopGaps,
+      AsrApplicable = coalesce(AsrApplicable, 0), AsrFailed = coalesce(AsrFailed, 0), AsrGaps,
       TamperProtection, RealTimeProtection, AvMode, AvSignatureUpToDate, SensorHealthState, OnboardingStatus, ExposureLevel, IsInternetFacing,
       CriticalCves = coalesce(CriticalCves, 0), HighCves = coalesce(HighCves, 0), ExploitableCves = coalesce(ExploitableCves, 0), MaxCvss,
       MdcUnhealthy = coalesce(MdcUnhealthy, 0), MdcHighOrCritical = coalesce(MdcHighOrCritical, 0), MdcVulnFindings = coalesce(MdcVulnFindings, 0), MdcTopFindings, LastAssessed

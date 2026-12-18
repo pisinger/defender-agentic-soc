@@ -25,7 +25,8 @@
       "get_data_source_schema",
       "get_hunt_history",
       "save_hunt_summary",
-      "save_agent_run_artifact"
+      "save_agent_run_artifact",
+      "entity_work"
     ]
   },
   "a2a_card": {

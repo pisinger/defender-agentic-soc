@@ -32,5 +32,12 @@ kql: |-
   | where FileName in~ ({file_names}) or InitiatingProcessFileName in~ ({file_names}) or SHA256 in~ ({sha256}) or InitiatingProcessSHA256 in~ ({sha256})
   | project Timestamp, DeviceName, AccountName, ProcessIntegrityLevel, GrandParent = InitiatingProcessParentFileName,
       Parent = InitiatingProcessFileName, ParentCommandLine = InitiatingProcessCommandLine, FileName, ProcessCommandLine, SHA256
+  // At most 25 rows per device, so one busy device cannot hide the others.
+  | order by DeviceName asc, Timestamp asc
+  | extend DeviceRow = row_number(1, prev(DeviceName) != DeviceName)
+  | where DeviceRow <= 25
+  // Fill the 150 rows round-robin (each device's first rows before anyone's later rows), then show them in time order.
+  | order by DeviceRow asc, Timestamp asc
+  | take 150
+  | project-away DeviceRow
   | order by Timestamp asc
-  | take 100

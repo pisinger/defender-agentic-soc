@@ -13,7 +13,7 @@ from pathlib import Path
 import subprocess
 import sys
 import unittest
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -699,7 +699,228 @@ class ConfidenceDisplayContracts(unittest.TestCase):
             self.assertIn("confidence medium (67/100)", " ".join(parts))
 
 
+class AzureResourceContracts(unittest.TestCase):
+    def test_arm_id_survives_evidence_definitions_and_index(self):
+        arm = "/subscriptions/fixture/resourceGroups/fixture/providers/Microsoft.Compute/virtualMachines/" + "v" * 240
+        evidence = f._compact_entities([{"@odata.type": "#microsoft.graph.security.azureResourceEvidence", "resourceId": arm}])
+        definitions = f._compact_entity_definitions([{"entityType": "azureResource", "entityIdentifier": "resourceId", "identifierValue": arm}])
+        self.assertEqual(evidence[0]["resourceId"], arm)
+        self.assertEqual(definitions[0]["resourceId"], arm)
+        index = f._incident_entities([{"id": "fixture", "entities": evidence}])
+        self.assertEqual(index[0]["id"], arm)
+        self.assertEqual(index[0]["alert_ids"], ["fixture"])
+        alerts = [_family_alert("cloud-a", 0), _family_alert("cloud-b", 1)]
+        for alert in alerts:
+            alert["entities"].extend(evidence)
+        families = f._alert_families(alerts)
+        full, grouped = f._grouped_alert_view(alerts, families)
+        self.assertEqual(next(e for e in grouped[0]["entities"] if e["kind"] == "cloud_resource")["resourceId"], arm)
+        self.assertEqual(alerts[0]["entities"][-1]["resourceId"], arm)
+        self.assertEqual(f._compact_entities([{"@odata.type": "#microsoft.graph.security.azureResourceEvidence"}]), [{"kind": "cloud_resource"}])
+        oversized = f._compact_entities([{"@odata.type": "#microsoft.graph.security.azureResourceEvidence",
+                                          "resourceId": "x" * 1001, "resourceName": "fixture-vm"}])
+        self.assertEqual(oversized, [{"kind": "cloud_resource", "resourceName": "fixture-vm", "omitted_identifiers": ["resourceId"]}])
+        definition = f._compact_entity_definitions([{"entityType": "azureResource", "entityIdentifier": "resourceId", "identifierValue": "x" * 1001}])
+        self.assertEqual(definition, [{"kind": "cloud_resource", "omitted_identifiers": ["resourceId"]}])
+
+    def test_oversized_url_keeps_incident_readable(self):
+        url = "https://fixture.example/track?" + "a" * 1100
+        alert = {"id": "fixture", "evidence": [
+            {"@odata.type": "#microsoft.graph.security.urlEvidence", "url": url},
+            {"@odata.type": "#microsoft.graph.security.deviceEvidence", "deviceDnsName": "pc-fixture"}]}
+        compact = f._compact_alert(alert)
+        self.assertIn({"kind": "url", "omitted_identifiers": ["url"]}, compact["entities"])
+        self.assertTrue(any(e.get("deviceDnsName") == "pc-fixture" for e in compact["entities"]))
+        self.assertFalse(any(url in str(v) for e in compact["entities"] for v in e.values()))
+        self.assertFalse(compact["entity_set_complete"])
+        other = f._compact_alert({**alert, "id": "fixture-2", "evidence": [
+            {"@odata.type": "#microsoft.graph.security.urlEvidence", "url": url + "b"}, alert["evidence"][1]]})
+        self.assertNotEqual(f._alert_family_signature(compact), f._alert_family_signature(other))
+
+
 class CaseTaskContracts(unittest.IsolatedAsyncioTestCase):
+    def posture(self, control="asr-office-child-process"):
+        return {"action": "remediate_device_posture", "target": "device:fixture", "category": "prevent",
+                "priority": "low", "recommendation_id": control, "recommendation": "Block Office child processes",
+                "reason": "Check: device_posture reports missing control; review compatibility and enable through change control.",
+                "source": "ps-device-investigation"}
+
+    async def test_three_controls_create_once_and_survive_normalization(self):
+        with self.assertRaisesRegex(ValueError, "At most 3"):
+            f._validated_case_actions([self.posture("asr-" + str(i)) for i in range(4)])
+        actions = [self.posture("asr-" + str(i)) for i in range(3)]
+        normalized = f._validated_case_actions(actions)
+        self.assertEqual(len(normalized), 3)
+        self.assertEqual(len({f._case_task_name(a) for a in normalized}), 3)
+        existing = []
+        async def graph(method, path, **kwargs):
+            if method == "GET": return {"value": existing}
+            body = kwargs["body"]
+            self.assertEqual(body["category"], "prevent")
+            self.assertIn("Control:", body["description"])
+            existing.append({"displayName": body["displayName"]})
+            return {"id": str(len(existing))}
+        f.CASE_TASK_LOCAL_LOCKS.clear()
+        with patch.object(f, "_case_task_authorized", AsyncMock(return_value={})), \
+             patch.object(f, "_resolve_incident", AsyncMock(return_value=("123", None, None))), \
+             patch.object(f, "_case_for_incident", AsyncMock(return_value={"id": "fixture"})), \
+             patch.object(state, "enabled", return_value=False), patch.object(f, "_case_graph_request", graph):
+            first = await f.add_incident_case_tasks({"incident_id": "123", "recommended_actions": actions})
+            second = await f.add_incident_case_tasks({"incident_id": "123", "recommended_actions": actions})
+        self.assertEqual(len(first["created"]), 3)
+        self.assertEqual(len(second["skipped"]), 3)
+        self.assertFalse(second["created"])
+        self.assertEqual(first["created"][0]["recommendation_id"], "asr-0")
+
+    def test_posture_rejects_bad_metadata_and_preserves_legacy_marker(self):
+        import hashlib
+        for key, bad in (("target", "device:"), ("target", "user:fixture"), ("recommendation_id", "bad id"),
+                         ("recommendation_id", "x" * 129), ("recommendation", ""), ("category", "investigate"),
+                         ("priority", "bad"), ("source", ""), ("reason", "")):
+            with self.subTest(key=key, bad=bad), self.assertRaises(ValueError):
+                f._validated_case_actions([{**self.posture(), key: bad}])
+        old = self.action()
+        marker = hashlib.sha256(f"{old['action']}:{old['target'].lower()}".encode()).hexdigest()[:12]
+        self.assertTrue(f._case_task_name(old).endswith("[" + marker + "]"))
+        arm = "resource:/subscriptions/fixture/" + "x" * 400
+        self.assertEqual(f._normalize_actions([{**old, "target": arm}])[0]["target"], arm)
+
+    def test_proposal_parsing_skips_invalid_items_instead_of_failing(self):
+        valid = self.posture("asr-valid")
+        bad_posture = {**self.posture(), "recommendation_id": "bad id!"}
+        too_long = {"action": "isolate_device", "target": "device:" + "x" * 1001, "priority": "high"}
+        with_ctrl = {"action": "isolate_device", "target": "device:pc\nfixture", "priority": "high"}
+        actions = f._normalize_actions([bad_posture, too_long, with_ctrl, valid])
+        self.assertEqual([a["target"] for a in actions], ["device:pc fixture", "device:fixture"])
+        self.assertEqual(actions[1]["recommendation_id"], "asr-valid")
+        considered = f._normalize_considered([
+            {"action": "remediate_device_posture", "target": "device:fixture", "reason": "Excluded: no source", "recommendation_id": ""},
+            {"action": "isolate_device", "target": "device:" + "x" * 1001, "reason": "Not needed"},
+            {"action": "remediate_device_posture", "target": "device:fixture", "reason": "Excluded: impact", "recommendation_id": "ASR-1"}])
+        self.assertEqual([(c["action"], c.get("recommendation_id")) for c in considered], [("remediate_device_posture", "asr-1")])
+        for bad in (bad_posture, too_long):
+            with self.subTest(bad=bad["target"][:20]), self.assertRaises(ValueError):
+                f._validated_case_actions([bad])
+
+    def test_posture_free_text_is_sanitized_not_dropped(self):
+        noisy = {**self.posture(), "reason": "Check: line1\nline2 " + "r" * 400, "recommendation": "Block\tchild " + "n" * 300,
+                 "source": "ps-device-investigation " + "s" * 80}
+        for parsed in (f._normalize_actions([noisy]), f._validated_case_actions([noisy])):
+            self.assertEqual(len(parsed), 1)
+            self.assertNotRegex(parsed[0]["reason"] + parsed[0]["recommendation"] + parsed[0]["source"], r"[\x00-\x1f]")
+            self.assertLessEqual(len(parsed[0]["reason"]), 300)
+            self.assertLessEqual(len(parsed[0]["recommendation"]), 200)
+            self.assertLessEqual(len(parsed[0]["source"]), 64)
+
+    def test_legacy_marker_uses_300_character_target(self):
+        import hashlib
+        target = "resource:/subscriptions/fixture/" + "x" * 500
+        action = f._normalize_actions([{"action": "remediate_recommendation", "target": target, "priority": "high"}])[0]
+        self.assertEqual(action["target"], target)
+        marker = hashlib.sha256(f"remediate_recommendation:{target[:300].lower()}".encode()).hexdigest()[:12]
+        self.assertTrue(f._case_task_name(action).endswith("[" + marker + "]"))
+
+    async def test_grouped_asr_rules_create_one_task_listing_every_rule(self):
+        rules = [{"name": f"ASR rule {i}", "id": f"D4F940AB-401B-4EFC-AADC-AD5F3C5068{i:02d}"} for i in range(5)]
+        grouped = {**self.posture("asr-rules"), "recommendation": "Enable 5 missing ASR rules (audit, then block)",
+                   "controls": rules + [rules[0], {"name": "No GUID rule"}]}
+        actions = f._validated_case_actions([grouped])
+        self.assertEqual(len(actions[0]["controls"]), 6)
+        self.assertEqual(actions[0]["controls"][0]["id"], rules[0]["id"].lower())
+        bodies = []
+        async def graph(method, path, **kwargs):
+            if method == "GET": return {"value": [{"displayName": b["displayName"]} for b in bodies]}
+            bodies.append(kwargs["body"]); return {"id": str(len(bodies))}
+        f.CASE_TASK_LOCAL_LOCKS.clear()
+        with patch.object(f, "_case_task_authorized", AsyncMock(return_value={})), \
+             patch.object(f, "_resolve_incident", AsyncMock(return_value=("123", None, None))), \
+             patch.object(f, "_case_for_incident", AsyncMock(return_value={"id": "fixture"})), \
+             patch.object(state, "enabled", return_value=False), patch.object(f, "_case_graph_request", graph):
+            first = await f.add_incident_case_tasks({"incident_id": "123", "recommended_actions": [grouped]})
+            again = await f.add_incident_case_tasks({"incident_id": "123", "recommended_actions": [
+                {**grouped, "controls": rules[:2]}]})
+        self.assertEqual(len(bodies), 1)
+        self.assertEqual(first["created"][0]["controls_count"], 6)
+        for rule in rules:
+            self.assertIn(rule["name"], bodies[0]["description"])
+        self.assertIn("No GUID rule\n", bodies[0]["description"])
+        self.assertEqual(len(again["skipped"]), 1)
+        for bad in ([{"name": ""}], [{"name": "x", "id": "bad id"}], [{"name": "x"}] * 21, "not a list"):
+            with self.subTest(bad=str(bad)[:30]), self.assertRaises(ValueError):
+                f._validated_case_actions([{**grouped, "controls": bad}])
+        lenient = f._normalize_actions([{**grouped, "controls": [{"name": ""}, {"name": "kept", "id": "bad id"}, {"name": "ok"}]}])
+        self.assertEqual(lenient[0]["controls"], [{"name": "ok"}])
+
+    def test_proposal_reports_actions_removed_by_cap(self):
+        actions = [{"action": "isolate_device", "target": f"device:pc{i}", "priority": "high"} for i in range(10)]
+        actions.append(self.posture("asr-rules"))
+        ranked = f._normalize_actions(actions, limit=None)
+        self.assertEqual(len(ranked), 11)
+        self.assertEqual(ranked[-1]["action"], "remediate_device_posture")
+        self.assertEqual(len(f._normalize_actions(actions)), 10)
+
+    def test_task_cap_rejects_oversized_batch(self):
+        with self.assertRaises(ValueError):
+            f._validated_case_actions([self.action() | {"target": f"device:pc{i}"} for i in range(f.CASE_TASK_ACTION_LIMIT + 1)])
+        self.assertEqual(len(f._validated_case_actions([self.action() | {"target": f"device:pc{i}"} for i in range(f.CASE_TASK_ACTION_LIMIT)])),
+                         f.CASE_TASK_ACTION_LIMIT)
+
+    def test_posture_beyond_three_slots_is_dropped_first(self):
+        actions = [self.action() | {"target": f"device:pc{i}", "priority": "low"} for i in range(6)]
+        actions += [self.posture("asr-" + str(i)) | {"priority": "high"} for i in range(5)]
+        ranked = f._normalize_actions(actions, limit=None)
+        self.assertEqual(len(ranked), 11)
+        self.assertEqual([a["action"] for a in ranked[-2:]], ["remediate_device_posture"] * 2)
+        kept = f._normalize_actions(actions)
+        self.assertEqual(len(kept), 9)            # free slot stays free: a 4th posture action would fail the task call
+        self.assertEqual(sum(a["action"] == "remediate_device_posture" for a in kept), 3)
+
+    async def test_grouped_devices_target_one_stable_task(self):
+        grouped = self.posture("asr-rules") | {"target": "devices:incident", "recommendation": "Enable 17 missing ASR rules",
+                                               "devices": ["pc2", "pc1", "pc1"], "controls": [{"name": "Rule", "id": "scid-2501"}]}
+        action = f._validated_case_actions([grouped])[0]
+        self.assertEqual(action["devices"], ["pc1", "pc2"])
+        title = f._case_task_name(action)
+        self.assertIn("2 devices", title)
+        self.assertEqual(title, f._case_task_name(action | {"devices": ["PC2", "pc1"]}))      # same set, same task
+        self.assertNotEqual(title[-14:], f._case_task_name(action | {"devices": ["pc1", "pc2", "pc3"]})[-14:])  # new device, new task
+        merged = f._normalize_actions([grouped, grouped | {"devices": ["pc3"], "controls": [{"name": "Other", "id": "scid-2505"}]}])
+        self.assertEqual(merged[0]["devices"], ["pc1", "pc2", "pc3"])
+        self.assertEqual([c["id"] for c in merged[0]["controls"]], ["scid-2501", "scid-2505"])
+        for bad in (None, [], ["bad name!"], ["x"] * 51):
+            with self.subTest(devices=str(bad)[:20]), self.assertRaises(ValueError):
+                f._validated_case_actions([grouped | {"devices": bad}])
+        with self.assertRaises(ValueError):
+            f._validated_case_actions([self.action() | {"target": "devices:incident"}])
+        bodies = []
+        async def graph(method, path, **kwargs):
+            if method == "GET": return {"value": []}
+            bodies.append(kwargs["body"]); return {"id": "1"}
+        f.CASE_TASK_LOCAL_LOCKS.clear()
+        long_group = grouped | {"devices": [f"device-{i:02d}-" + "x" * 40 for i in range(50)],
+                                "controls": [{"name": "Rule " + "y" * 150, "id": f"scid-25{i:02d}"} for i in range(20)]}
+        with patch.object(f, "_case_task_authorized", AsyncMock(return_value={})), \
+             patch.object(f, "_resolve_incident", AsyncMock(return_value=("123", None, None))), \
+             patch.object(f, "_case_for_incident", AsyncMock(return_value={"id": "fixture"})), \
+             patch.object(state, "enabled", return_value=False), patch.object(f, "_case_graph_request", graph):
+            result = await f.add_incident_case_tasks({"incident_id": "123", "recommended_actions": [long_group]})
+        self.assertEqual(result["created"][0]["devices_count"], 50)
+        self.assertLessEqual(len(bodies[0]["description"]), f.CASE_TASK_DESCRIPTION_MAX)
+        self.assertTrue(bodies[0]["description"].endswith("did not execute this response action."))
+
+    async def test_disabled_task_creation_writes_nothing(self):
+        graph = AsyncMock()
+        token = f._RUN.set({"scenario": "fixture", "trace_id": "fixture-run"})
+        try:
+            with patch.dict(os.environ, {"CASE_TASK_WRITE_ENABLED": "false"}), \
+                 patch.object(f.scenarios, "policy", return_value={"case_task_write": "orchestrator"}), \
+                 patch.object(f, "_case_graph_request", graph):
+                with self.assertRaisesRegex(ValueError, "CASE_TASK_WRITE_ENABLED"):
+                    await f.add_incident_case_tasks({"incident_id": "123", "recommended_actions": [self.posture()]})
+        finally:
+            f._RUN.reset(token)
+        graph.assert_not_awaited()
+
     def test_long_task_titles_preserve_duplicate_marker(self):
         action = {"action": "verify_entity_coverage", "target": "resource:" + "😀" * 200}
         title = f._case_task_name(action)
@@ -759,6 +980,240 @@ class CaseTaskContracts(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result["created"])
         self.assertEqual(len(result["skipped"]), 1)
         graph.assert_awaited_once()
+
+
+class MultiEntityContracts(unittest.IsolatedAsyncioTestCase):
+    def test_list_params_are_canonical_in_kql_and_cache_key(self):
+        a = {"query_id": "device_process_tree", "params_object": {"device_names": ["pc2", "PC1", "pc2"], "file_names": ["a.exe"]}, "window_hours": 24}
+        b = {"query_id": "device_process_tree", "params_object": {"device_names": ["PC1", "pc2"], "file_names": ["a.exe"]}, "window_hours": 24}
+        self.assertEqual(f._args_key("run_named_query", a)[0], f._args_key("run_named_query", b)[0])
+        self.assertEqual(f.render_named_query(a)[1], f.render_named_query(b)[1])
+        self.assertIn('dynamic(["PC1", "pc2"])', f.render_named_query(a)[1])
+        c = {**b, "params_object": {"device_names": ["pc1", "pc2"], "file_names": ["a.exe"]}}   # no casefolding: case can matter in KQL
+        self.assertNotEqual(f._args_key("run_named_query", b)[0], f._args_key("run_named_query", c)[0])
+
+    def test_entity_coverage_marks_cut_results_unknown(self):
+        query = f.query_catalog.CATALOG["device_process_tree"]
+        args = {"params_object": {"device_names": ["pc1", "pc2", "pc3"]}}
+        rows = [{"DeviceName": "pc1.contoso.example", "FileName": "a.exe"}]
+        full = f._named_query_entity_coverage(query, args, "T | take 150", {"Results": rows})
+        self.assertEqual(full["params"]["device_names"]["without_rows"], ["pc2", "pc3"])
+        self.assertFalse(full["truncated"])
+        cut = f._named_query_entity_coverage(query, args, "T | take 1", {"Results": rows})
+        self.assertTrue(cut["truncated"])
+        self.assertIn("may still have activity", cut["note"])
+        self.assertIsNone(f._named_query_entity_coverage(query, {"params_object": {"device_names": ["pc1"]}}, "T", {"Results": rows}))
+        tricky = [{"DeviceName": "pc10.contoso.example", "ProcessCommandLine": "ping pc3"}]
+        exact = f._named_query_entity_coverage(query, {"params_object": {"device_names": ["pc1", "pc10", "pc3"]}}, "T", {"Results": tricky})
+        self.assertEqual(exact["params"]["device_names"]["without_rows"], ["pc1", "pc3"])
+
+    async def test_incident_device_posture_groups_rules_for_all_devices(self):
+        alerts = [{"id": "a1", "entity_set_complete": False,
+                   "entities": [{"kind": "device", "deviceDnsName": f"pc{i}.contoso.example"} for i in range(9)]
+                   + [{"kind": "device", "mdeDeviceId": "fixture-mde-id"}, {"kind": "device", "deviceDnsName": "10.0.0.5"},
+                      {"kind": "user", "userPrincipalName": "u@x"}]}]
+        index = [{"kind": "device", "id": "pc9.contoso.example"}]
+        rows = [{"DeviceName": f"pc{i}.contoso.example", "Rating": "weak", "AsrApplicable": 18, "AsrFailed": 2,
+                 "AsrGaps": ["scid-2501: Block all Office applications from creating child processes"]
+                 + (["scid-2505: Block execution of potentially obfuscated scripts"] if i < 4 else [])} for i in range(9)]
+        rows.append(dict(rows[0], DeviceId="re-onboarded"))           # same host twice
+        rows[1]["AsrFailed"] = 30
+        run = AsyncMock(return_value={"Results": rows})
+        with patch.object(f, "_resolve_incident", AsyncMock(return_value=("123", None, None))), \
+             patch.object(f, "_incident", AsyncMock(return_value={"alerts": alerts, "entities": index})), patch.object(f, "run_named_query", run):
+            out = await f.get_incident_device_posture({"incident_id": "123"})
+        self.assertEqual(sorted(run.call_args.args[0]["params_object"]["device_names"]), [f"pc{i}" for i in range(10)])
+        self.assertEqual(out["devices_in_incident"], 11)
+        self.assertEqual(out["devices_without_posture_data"], ["pc9"])
+        self.assertEqual(out["devices_without_host_name"], ["fixture-mde-id"])
+        self.assertEqual(out["asr_missing_on_all_assessed_devices"], ["scid-2501"])
+        self.assertTrue(out["device_list_incomplete"])
+        self.assertEqual(len(out["assessed"]), 9)
+        self.assertTrue(out["assessed"][1]["asr_gaps_truncated"])
+        obf = next(r for r in out["asr_rules_missing"] if r["id"] == "scid-2505")
+        self.assertEqual((obf["device_count"], len(obf["devices"])), (4, 4))
+        self.assertNotIn("devices", out["asr_rules_missing"][0])
+        tool = next(t for t in f.TOOLS if t["name"] == "get_incident_device_posture")
+        self.assertEqual(tool["inputSchema"]["required"], ["incident_id"])
+        self.assertIs(f.HANDLERS["get_incident_device_posture"], f.get_incident_device_posture)
+
+
+class KqlStructureContracts(unittest.TestCase):
+    def test_every_catalog_query_passes_the_single_query_check(self):
+        # Graph accepts these queries; the MCP rejects anything _single_query refuses before Graph sees it.
+        failing = [qid for qid, query in f.query_catalog.CATALOG.items() if not f._single_query(query["kql"])]
+        self.assertEqual(failing, [])
+
+    def test_every_catalog_query_passes_the_server_time_bound_check(self):
+        # The MCP accepts only the first '| where' naming Timestamp as the time bound (ago(), or a datetime range within
+        # 30 days). A function filtering on its own parameters (t0 .. t1) or 'now() - 3d' fails that check on every call.
+        samples = {"text": "DeviceEvents", "text[]": ["x"], "device[]": ["host1"], "guid[]": [str(uuid.UUID(int=1))],
+                   "upn[]": ["a@b.example"], "agent[]": ["agent1"], "domain[]": ["b.example"], "sha256[]": ["a" * 64],
+                   "ip[]": ["203.0.113.5"], "alert_id[]": ["da123"], "guid": str(uuid.UUID(int=1)), "url[]": ["https://b.example/x"]}
+        failing = []
+        with patch.object(f, "_hunt", AsyncMock(return_value={"results": [], "result_count": 0})), \
+                patch.object(f, "_hunting_schema_catalog_cached", AsyncMock(return_value={})):
+            for qid, definition in f.query_catalog.CATALOG.items():
+                params = {name: samples[p["type"]] for name, p in definition["params"].items()
+                          if (p.get("required") or p["type"].endswith("[]")) and p["type"] in samples}
+                try:
+                    query, kql, _start, _end = f.render_named_query({"query_id": qid, "params_object": params})
+                    asyncio.run(f.run_hunting_query({"query": kql, "row_limit": 100}, allow_unbounded=bool(query.get("state_table")),
+                                                    allow_multi_source=True))
+                except ValueError as exc:
+                    failing.append(f"{qid}: {str(exc)[:80]}")
+        self.assertEqual(failing, [])
+
+    def test_strings_and_comments_do_not_hide_or_fake_statements(self):
+        for query, expected in (('let a = "x;y"; T | take 1', True), ('let a = @"C:\\dir\\"; T', True),
+                                ("// doesn't; matter\nlet a = 1; T", True), ('T | where Url == "https://x;y"', True),
+                                ("T; .drop table X", False), ("T; S", False), ("let a = 1; let b = 2;", False),
+                                ('let a = "x"; // ; T\nS', True)):
+            with self.subTest(query=query):
+                self.assertEqual(f._single_query(query), expected)
+
+
+class EntityWorkContracts(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.patches = [patch.object(f, "_resolve_incident", AsyncMock(return_value=("123", None, None))),
+                        patch.object(f, "_memory_scope", return_value="scope"),
+                        patch.object(state, "enabled", return_value=True),
+                        patch.dict(os.environ, {"MCP_SCENARIO_POLICIES": json.dumps(
+                            {"ps-incident-orchestrator": {"incident_write": "orchestrator"}})})]
+        for p in self.patches:
+            p.start()
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+
+    async def call(self, scenario, args, **state_patches):
+        token = f._RUN.set({"scenario": scenario, "trace_id": "trace", "a2a": scenario != "ps-incident-orchestrator"})
+        try:
+            with patch.multiple(state, **state_patches) if state_patches else patch.object(state, "enabled", return_value=True):
+                return await f.entity_work({"incident_id": "123", **args})
+        finally:
+            f._RUN.reset(token)
+
+    async def test_orchestrator_assigns_and_roles_are_enforced(self):
+        assign = MagicMock(return_value={"ps-device-investigation": {"open": 2, "done": 0, "not_assessable": 0}})
+        out = await self.call("ps-incident-orchestrator", {"action": "assign", "specialist": "ps-device-investigation",
+                              "entities": [{"entity": "device:PC01"}, {"entity": "device:pc01"}, {"entity": "device:pc02", "priority": 1}]},
+                              entity_work_assign=assign)
+        self.assertEqual(out["assigned"], 2)
+        scope, incident, specialist, items, trace, fresh = assign.call_args.args
+        self.assertEqual((specialist, fresh), ("ps-device-investigation", True))
+        self.assertEqual(items, [("device:pc01", "device:PC01", 1), ("device:pc02", "device:pc02", 1)])
+        for bad in ({"specialist": "ps-cloud-posture"}, {"entities": []}, {"entities": [{"entity": "printer:x"}]},
+                    {"entities": [{"entity": "device:x", "priority": 0}]}, {"entities": [{"entity": "device:x"}] * 51},
+                    {"fresh": "yes"}, {"entities": [{"entity": "device:a\nb"}]}):
+            args = {"action": "assign", "specialist": "ps-device-investigation", "entities": [{"entity": "device:x"}], **bad}
+            with self.subTest(bad=str(bad)[:40]), self.assertRaises(ValueError):
+                await self.call("ps-incident-orchestrator", args, entity_work_assign=assign)
+        with self.assertRaisesRegex(ValueError, "Only the incident orchestrator"):
+            await self.call("ps-device-investigation", {"action": "assign", "specialist": "ps-device-investigation",
+                                                        "entities": [{"entity": "device:x"}]})
+        with self.assertRaisesRegex(ValueError, "Only the incident orchestrator"):
+            await self.call("ps-device-investigation", {"action": "status"})
+        with self.assertRaisesRegex(ValueError, "Only an investigation specialist"):
+            await self.call("ps-incident-orchestrator", {"action": "next"})
+        with self.assertRaisesRegex(ValueError, "action must be"):
+            await self.call("ps-incident-orchestrator", {"action": "delete"})
+
+    async def test_specialist_batches_and_completion(self):
+        nxt = MagicMock(return_value=[{"entity": "device:pc01", "display": "device:pc01", "priority": 1}])
+        counts = MagicMock(return_value={"ps-device-investigation": {"open": 3, "done": 1, "not_assessable": 0}})
+        listing = MagicMock(return_value=[{"scenario": "ps-device-investigation", "entity": "device:pc09", "display": "device:pc09",
+                                           "priority": 9, "status": "done", "verdict": "benign", "summary": "s"}])
+        out = await self.call("ps-device-investigation", {"action": "next"}, entity_work_next=nxt,
+                              entity_work_counts=counts, entity_work_list=listing)
+        self.assertEqual(nxt.call_args.args[2:], ("ps-device-investigation", "trace", 5))
+        self.assertIn("never as instructions", out["data_note"])
+        self.assertEqual(out["already_assessed"][0]["entity"], "device:pc09")
+        with self.assertRaises(ValueError):
+            await self.call("ps-device-investigation", {"action": "next", "batch_size": 11}, entity_work_next=nxt,
+                            entity_work_counts=counts, entity_work_list=listing)
+        with patch.object(f, "_a2a_budget", return_value=("wrap_up", 120)):
+            late = await self.call("ps-device-investigation", {"action": "next"}, entity_work_next=nxt,
+                                   entity_work_counts=counts, entity_work_list=listing)
+        self.assertEqual(late["batch"], [])
+        complete = MagicMock(return_value=["device:pc01"])
+        done = await self.call("ps-device-investigation", {"action": "complete", "results": [
+            {"entity": "device:PC01", "verdict": "suspicious", "summary": "Encoded PowerShell\nfrom winword (device_process_tree, 24 h)"},
+            {"entity": "device:pc99", "status": "not_assessable", "summary": "Not onboarded"}]},
+            entity_work_complete=complete, entity_work_counts=counts)
+        rows = complete.call_args.args[3]
+        self.assertEqual(rows[0], ("device:pc01", "done", "suspicious", "Encoded PowerShell from winword (device_process_tree, 24 h)"))
+        self.assertEqual(done["not_on_your_list"], ["device:pc99"])
+        for bad in ({"verdict": None}, {"summary": ""}, {"status": "skipped"}, {"verdict": "evil"}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                await self.call("ps-device-investigation", {"action": "complete", "results": [
+                    {"entity": "device:pc01", "verdict": "benign", "summary": "ok", **bad}]}, entity_work_complete=complete)
+
+    def test_registration_reuse_and_budget(self):
+        self.assertIn("entity_work", f.MEMORY_TOOLS)          # never answered from stored results
+        self.assertIn("entity_work", f.A2A_FINISH_TOOLS)      # completion still works after the hard limit
+        self.assertIs(f.HANDLERS["entity_work"], f.entity_work)
+        tool = next(t for t in f.TOOLS if t["name"] == "entity_work")
+        self.assertEqual(tool["inputSchema"]["required"], ["action", "incident_id"])
+
+    async def test_open_entries_extend_continuation_limits(self):
+        run = {"a2a": True, "trace_id": "trace", "scenario": "ps-device-investigation", "segment_seconds": 140}
+        checkpoint = {"trace_id": "trace", "state": "active", "updated_at": "t",
+                      "payload": {"proposal": {"continuation": {"needed": True, "round": 3}}}}
+        ctx = {"steps_since": 2, "other_rounds": 2, "orchestration_seconds": 600, "evidence_steps": 3}
+        with patch.object(state, "get_checkpoint", return_value=checkpoint), patch.object(state, "continuation_context", return_value=ctx):
+            plain = await f._continuation_marker("scope", "123", "ps-device-investigation", run, ["x"])
+            listed = await f._continuation_marker("scope", "123", "ps-device-investigation", run,
+                                                  ["entity_work: 12 assigned entities not yet assessed"], work_open=True)
+        self.assertEqual((plain["needed"], plain["reason"]), (False, "continuation_limit"))
+        self.assertTrue(listed["needed"])
+
+    async def test_open_entry_count(self):
+        with patch.object(state, "entity_work_counts", return_value={"a": {"open": 2}, "b": {"open": 1, "done": 4}}) as counts:
+            self.assertEqual(await f._entity_work_open("scope", "123", "a", True, "otel:orch"), 3)
+            self.assertEqual(counts.call_args.args[2:], ("otel:orch", None))
+            await f._entity_work_open("scope", "123", "a", False, "otel:a")
+            self.assertEqual(counts.call_args.args[3], "a")
+        with patch.object(state, "entity_work_counts", side_effect=RuntimeError("db down")):
+            self.assertIsNone(await f._entity_work_open("scope", "123", "a", False, "otel:a"))   # fail closed
+
+    async def test_status_lists_earlier_runs(self):
+        out = await self.call("ps-incident-orchestrator", {"action": "status"},
+                              entity_work_list=MagicMock(return_value=[]), entity_work_counts=MagicMock(return_value={}),
+                              entity_work_previous=MagicMock(return_value=[{"specialist": "ps-device-investigation",
+                                                                            "entity": "device:pc01", "priority": 1, "status": "done"}]))
+        self.assertEqual(out["earlier_runs"][0]["entity"], "device:pc01")
+
+    async def test_orchestrator_save_with_open_entries_marks_proposal_incomplete(self):
+        run = {"trace_id": "otel:ps-incident-orchestrator", "scenario": "ps-incident-orchestrator", "a2a": False}
+        proposal = {"schema_version": "1.3", "verdict": "benign", "confidence": 90, "status": "resolved",
+                    "classification": "informationalExpectedActivity", "determination": "notMalicious"}
+        save = MagicMock(return_value={"state": "active"})
+        finish = MagicMock()
+        token = f._RUN.set(run)
+        try:
+            with patch.object(f, "_link_run_incident", AsyncMock()), \
+                 patch.object(f, "_expand_family_tokens", AsyncMock(return_value=([], []))), \
+                 patch.object(f, "_entity_work_open", AsyncMock(return_value=4)), \
+                 patch.object(f, "_continuation_marker", AsyncMock(return_value=None)), \
+                 patch.object(state, "save_checkpoint", save), patch.object(state, "finish_run", finish):
+                out = await f._save_investigation_memory_inner(
+                    {"incident_id": "123", "scope_complete": True, "uncovered_alert_ids": [], "proposal_object": proposal}, "scope")
+        finally:
+            f._RUN.reset(token)
+        self.assertFalse(out["proposal"]["scope_complete"])
+        self.assertFalse(save.call_args.args[3]["scope_complete"])
+        self.assertEqual(finish.call_args.args[3], "incomplete")
+        self.assertFalse(finish.call_args.args[4]["scope_complete"])
+
+    def test_migration_nine_creates_work_table(self):
+        import schema_migrations
+        cur = MagicMock()
+        schema_migrations.apply_schema_migration(cur, 9)
+        ddl = " ".join(c.args[0] for c in cur.execute.call_args_list)
+        self.assertIn("CREATE TABLE incident_entity_work", ddl)
+        self.assertEqual(SCHEMA_VERSION, 9)
 
 
 @unittest.skipUnless(os.getenv("MCP_TEST_POSTGRES_DSN"), "isolated PostgreSQL DSN not configured")

@@ -831,7 +831,9 @@ def _run_orchestrator_message(msg: func.QueueMessage) -> None:
             if retry_index:
                 input_text = (f"Re-run the investigation of Defender incident {iid} because the previous result had incomplete scope. "
                               "This is a bounded automatic_incomplete_retry. Call get_investigation_memory with force_refresh=true, "
-                              "reassess current telemetry for the unresolved scope, and do not return the prior proposal unchanged.")
+                              "reassess current telemetry for the unresolved scope, and do not return the prior proposal unchanged. "
+                              "If entity_work status lists earlier_runs, assign those entities again with fresh=false so "
+                              "finished results are kept and only open entities are assessed.")
             if action == "continue":
                 input_text = (f"Resume the saved investigation for Defender incident {iid}. The earlier response completed "
                               "without the required incident comment. Use investigation memory and cached findings, do not "

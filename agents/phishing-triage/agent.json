@@ -28,7 +28,8 @@
       "get_investigation_memory",
       "get_long_term_memory",
       "save_long_term_memory",
-      "save_agent_run_artifact"
+      "save_agent_run_artifact",
+      "entity_work"
     ]
   },
   "scenario_policy": {

@@ -231,6 +231,29 @@ def baseline_is_current(cur):
 
 def apply_schema_migration(cur, version):
     """Apply one migration. Add a new numbered branch and increment SCHEMA_VERSION for future changes."""
+    if version == 9:
+        # Per-incident work list: every entity assigned to a specialist, with its status, so depth coverage of all
+        # attached assets continues across A2A turns and follow-up runs instead of depending on model memory.
+        cur.execute("""CREATE TABLE incident_entity_work (
+            tenant_scope text NOT NULL,
+            incident_id text NOT NULL,
+            scenario text NOT NULL,
+            entity_key text NOT NULL,
+            display text NOT NULL,
+            priority integer NOT NULL DEFAULT 50,
+            status text NOT NULL DEFAULT 'open' CHECK (status IN ('open','done','not_assessable')),
+            verdict text CHECK (verdict IS NULL OR verdict IN ('malicious','suspicious','benign','inconclusive')),
+            summary text,
+            assigned_trace text,
+            done_trace text,
+            created_at timestamptz NOT NULL DEFAULT now(),
+            updated_at timestamptz NOT NULL DEFAULT now(),
+            expires_at timestamptz NOT NULL DEFAULT now() + interval '30 days',
+            PRIMARY KEY (tenant_scope, incident_id, scenario, entity_key)
+        )""")
+        cur.execute("CREATE INDEX incident_entity_work_open ON incident_entity_work (tenant_scope, incident_id, scenario, status, priority)")
+        cur.execute("CREATE INDEX incident_entity_work_expiry ON incident_entity_work (expires_at)")
+        return
     if version == 8:
         # Keep the existing Server cohort while giving Workstations their own current-state rows and metadata.
         cur.execute("ALTER TABLE exploitable_cve_snapshot_state DROP CONSTRAINT IF EXISTS exploitable_cve_snapshot_state_pkey")

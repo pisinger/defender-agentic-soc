@@ -9,6 +9,7 @@
     "allowed_tools": [
       "get_incident",
       "get_incident_case",
+      "get_incident_device_posture",
       "add_incident_case_tasks",
       "run_hunting_query",
       "run_named_query",
@@ -27,7 +28,8 @@
       "add_incident_comment",
       "add_incident_tags",
       "update_incident",
-      "save_agent_run_artifact"
+      "save_agent_run_artifact",
+      "entity_work"
     ]
   },
   "a2a_agents": [

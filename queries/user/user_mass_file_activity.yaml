@@ -59,5 +59,12 @@ kql: |-
   | extend BaseDaily = round(coalesce(BaseDaily, 0.0), 1)
   | extend Ratio = round(Events / max_of(BaseDaily, 1.0), 1)
   | where Events >= {min_events} and (BaseDaily == 0 or Ratio >= {factor})
-  | order by Ratio desc, Events desc
+  // At most 20 rows per user, so one very active user cannot hide the others.
+  | order by Upn asc, Ratio desc, Events desc
+  | extend UserRow = row_number(1, prev(Upn) != Upn)
+  | where UserRow <= 20
+  // Fill the 200 rows round-robin across users, then rank by deviation.
+  | order by UserRow asc, Ratio desc
   | take 200
+  | project-away UserRow
+  | order by Ratio desc, Events desc

@@ -719,6 +719,99 @@ def get_checkpoint(tenant_scope, incident_id, scenario="default"):
         return None if row is None else {"state": row[0], "payload": row[1], "updated_at": row[2], "expires_at": row[3], "trace_id": row[4]}
 
 
+ENTITY_WORK_TTL_DAYS = 30
+
+
+def _orchestration(trace_id):
+    """LIKE pattern for every run of one orchestration: run trace IDs are '<otel trace>:<scenario>'."""
+    return str(trace_id).split(":", 1)[0].replace("\\", "").replace("%", "").replace("_", "\\_") + ":%"
+
+
+def entity_work_assign(tenant_scope, incident_id, scenario, items, trace_id, fresh):
+    """Register entities for one specialist in the current orchestration. A row from an earlier orchestration is
+    adopted; fresh=True reopens it (a new run reassesses), fresh=False keeps its result (a follow-up run). A repeated
+    assign within the same orchestration never reopens finished rows. Rows not assigned again stay out of this run."""
+    current = _orchestration(trace_id)
+    with connection() as conn, conn.cursor() as cur:
+        for key, display, priority in items:
+            cur.execute("INSERT INTO incident_entity_work(tenant_scope,incident_id,scenario,entity_key,display,priority,assigned_trace,expires_at) "
+                        "VALUES (%s,%s,%s,%s,%s,%s,%s,now()+(%s * interval '1 day')) ON CONFLICT (tenant_scope,incident_id,scenario,entity_key) "
+                        "DO UPDATE SET "
+                        "status=CASE WHEN %s AND incident_entity_work.assigned_trace NOT LIKE %s THEN 'open' ELSE incident_entity_work.status END, "
+                        "verdict=CASE WHEN %s AND incident_entity_work.assigned_trace NOT LIKE %s THEN NULL ELSE incident_entity_work.verdict END, "
+                        "summary=CASE WHEN %s AND incident_entity_work.assigned_trace NOT LIKE %s THEN NULL ELSE incident_entity_work.summary END, "
+                        "priority=CASE WHEN incident_entity_work.assigned_trace LIKE %s THEN LEAST(incident_entity_work.priority, excluded.priority) "
+                        "ELSE excluded.priority END, "
+                        "display=excluded.display, assigned_trace=excluded.assigned_trace, updated_at=now(), expires_at=excluded.expires_at",
+                        (tenant_scope, incident_id, scenario, key, display, priority, trace_id, ENTITY_WORK_TTL_DAYS,
+                         fresh, current, fresh, current, fresh, current, current))
+        conn.commit()
+    return entity_work_counts(tenant_scope, incident_id, trace_id, scenario)
+
+
+def entity_work_counts(tenant_scope, incident_id, trace_id, scenario=None):
+    """Counts per specialist for the orchestration of trace_id only, so stale lists of earlier runs never count."""
+    with connection() as conn, conn.cursor() as cur:
+        cur.execute("SELECT scenario, status, count(*) FROM incident_entity_work WHERE tenant_scope=%s AND incident_id=%s "
+                    "AND assigned_trace LIKE %s AND (%s::text IS NULL OR scenario=%s) AND expires_at>now() GROUP BY scenario, status",
+                    (tenant_scope, incident_id, _orchestration(trace_id), scenario, scenario))
+        rows = cur.fetchall()
+        conn.commit()
+    counts = {}
+    for name, status, count in rows:
+        counts.setdefault(name, {"open": 0, "done": 0, "not_assessable": 0})[status] = int(count)
+    return counts
+
+
+def entity_work_next(tenant_scope, incident_id, scenario, trace_id, limit):
+    """The next open entities of one specialist in this orchestration, highest priority first."""
+    with connection() as conn, conn.cursor() as cur:
+        cur.execute("SELECT entity_key, display, priority FROM incident_entity_work WHERE tenant_scope=%s AND incident_id=%s "
+                    "AND scenario=%s AND assigned_trace LIKE %s AND status='open' AND expires_at>now() ORDER BY priority, entity_key LIMIT %s",
+                    (tenant_scope, incident_id, scenario, _orchestration(trace_id), limit))
+        rows = cur.fetchall()
+        conn.commit()
+    return [{"entity": r[0], "display": r[1], "priority": r[2]} for r in rows]
+
+
+def entity_work_complete(tenant_scope, incident_id, scenario, results, trace_id):
+    """Record per-entity results of one specialist; only entities on its own list in this orchestration change."""
+    updated, current = [], _orchestration(trace_id)
+    with connection() as conn, conn.cursor() as cur:
+        for key, status, verdict, summary in results:
+            cur.execute("UPDATE incident_entity_work SET status=%s, verdict=%s, summary=%s, done_trace=%s, updated_at=now() "
+                        "WHERE tenant_scope=%s AND incident_id=%s AND scenario=%s AND entity_key=%s AND assigned_trace LIKE %s "
+                        "AND expires_at>now() RETURNING entity_key",
+                        (status, verdict, summary, trace_id, tenant_scope, incident_id, scenario, key, current))
+            if cur.fetchone():
+                updated.append(key)
+        conn.commit()
+    return updated
+
+
+def entity_work_list(tenant_scope, incident_id, trace_id, scenario=None, limit=200):
+    with connection() as conn, conn.cursor() as cur:
+        cur.execute("SELECT scenario, entity_key, display, priority, status, verdict, summary FROM incident_entity_work "
+                    "WHERE tenant_scope=%s AND incident_id=%s AND assigned_trace LIKE %s AND (%s::text IS NULL OR scenario=%s) "
+                    "AND expires_at>now() ORDER BY scenario, priority, entity_key LIMIT %s",
+                    (tenant_scope, incident_id, _orchestration(trace_id), scenario, scenario, limit))
+        rows = cur.fetchall()
+        conn.commit()
+    return [{"scenario": r[0], "entity": r[1], "display": r[2], "priority": r[3], "status": r[4], "verdict": r[5],
+             "summary": r[6]} for r in rows]
+
+
+def entity_work_previous(tenant_scope, incident_id, trace_id, limit=150):
+    """Entities of earlier orchestrations on this incident (for a follow-up run to assign again with fresh=false)."""
+    with connection() as conn, conn.cursor() as cur:
+        cur.execute("SELECT scenario, display, priority, status FROM incident_entity_work WHERE tenant_scope=%s AND incident_id=%s "
+                    "AND assigned_trace NOT LIKE %s AND expires_at>now() ORDER BY updated_at DESC, priority LIMIT %s",
+                    (tenant_scope, incident_id, _orchestration(trace_id), limit))
+        rows = cur.fetchall()
+        conn.commit()
+    return [{"specialist": r[0], "entity": r[1], "priority": r[2], "status": r[3]} for r in rows]
+
+
 def continuation_context(tenant_scope, incident_id, trace_id, since, evidence_tools):
     """Facts for the A2A continuation decision, all within one orchestration (the OTEL trace prefix of trace_id):
     continuation rounds already recorded by the other specialists, the age of the orchestration, and, since `since`
@@ -844,6 +937,7 @@ def _prune_expired_batches(conn):
         ("hunt_campaign_queries", "hunt_campaign_queries", "expires_at <= now()", (), "expires_at"),
         ("exploitable_cve_devices", "exploitable_cve_devices", "observed_at < now() - interval '7 days'", (), "observed_at"),
         ("exploitable_cve_snapshot_state", "exploitable_cve_snapshot_state", "observed_at < now() - interval '7 days'", (), "observed_at"),
+        ("incident_entity_work", "incident_entity_work", "expires_at <= now()", (), "expires_at"),
     )
     for name, table, predicate, params, order_by in deletes:
         rows[name] = _delete_prune_batch(conn, table, predicate, params, order_by)

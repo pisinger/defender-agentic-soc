@@ -25,7 +25,8 @@
       "get_hunt_history",
       "save_hunt_summary",
       "investigate_email",
-      "save_agent_run_artifact"
+      "save_agent_run_artifact",
+      "entity_work"
     ]
   },
   "scenario_policy": {
