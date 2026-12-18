@@ -41,14 +41,16 @@ Deployment assigns storage roles (Storage Blob Data Owner, Storage Queue Data Co
 | MCP Function | `CaseManagement.ReadWrite.All` | Beta case lookup and recommendation-task creation; assigned by default |
 | Jobs Function | `SecurityIncident.Read.All`, `ThreatHunting.Read.All` | Dispatch reads and scheduled telemetry refreshes |
 | Jobs Function | `SecurityAlert.Create.All` only when `INGESTION_ALERTS_ENABLED=true` | Ingestion-silence alerts |
-| Jobs Function | Foundry User on project; Microsoft Sentinel Reader on optional workspace | Scheduled and queued agent invocation, plus workspace Usage inventory/history |
-| MCP Function (only with `SENTINEL_HUNT_FALLBACK_ENABLED=true`) | Microsoft Sentinel Reader on optional workspace | Logs Query fallback after Graph hunting throttles |
+| Jobs Function | Foundry User on project | Scheduled and queued agent invocation |
+| Jobs Function | Microsoft Sentinel Reader on workspace, when `SENTINEL_WORKSPACE_RESOURCE_ID` is set | Sentinel table inventory (`Usage`), schema cache (Logs `/metadata`), and daily ingestion anomaly history in PostgreSQL |
 | Logic App `-run` | Foundry User on project | Invoke agents |
 | Logic App `-apply` | `SecurityIncident.ReadWrite.All` | Validated incident write-back |
 | Logic App `-sentinel` | Microsoft Sentinel Reader on workspace | Incident trigger; no workspace write actions |
 | Orchestrator agent | Foundry Agent Consumer on each target agent | A2A specialist calls |
 
 MCP and Jobs use separate managed identities for Entra-only PostgreSQL. Host Storage uses a separate user-assigned identity. `CASE_TASK_WRITE_ENABLED=true` and orchestrator scenario policy are still required for case-task writes; tasks never execute response actions. The dispatcher does not write Defender incidents. When the fallback gate is enabled, `scripts/permissions.ps1` also assigns Microsoft Sentinel Reader to the MCP identity; the role is read-only and scoped to the configured workspace.
+
+The workspace is optional for deployment, but configure it and the Jobs Sentinel Reader grant whenever a Sentinel workspace exists. Defender tables are discovered through Graph Advanced Hunting without it. Without workspace access, Jobs cannot refresh Sentinel-only table inventory (for example `SigninLogs`, `AuditLogs`, custom `_CL` tables), Sentinel schemas, or Sentinel ingestion anomaly history; previously cached data may remain visible. A missing grant logs an HTTP 403 warning and the jobs continue. See [Microsoft Sentinel roles and permissions](https://learn.microsoft.com/azure/sentinel/roles).
 
 Privileged Role Administrator is the least-privileged supported built-in directory role for granting Microsoft Graph app roles; Application Administrator and Cloud Application Administrator are insufficient for those grants. See [Graph app-role assignment permissions](https://learn.microsoft.com/graph/api/serviceprincipal-post-approleassignedto#permissions). CLI token consent and directory lookup access depend on tenant policy; verify authorization rather than assuming a login grants every required scope.
 
