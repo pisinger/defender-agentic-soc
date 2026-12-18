@@ -19,7 +19,7 @@ fetch_incidents (timer, every 5 min)
 run_orchestrator (queue trigger, one message per instance, bounded by DISPATCHER_PARALLEL_RUNS)
   Claims one incident generation in PostgreSQL, starts a Responses run once, and persists its response ID before
   polling. Queue retries resume the same response; a second incident generation waits while that response is active.
-  Terminal Foundry failures are recorded without starting another full investigation. After a completed run it
+  Confirmed transient Foundry failures retry after five minutes, at most twice per generation. After a completed run it
   re-reads the incident and stores the hash of the state *after* the agent's own writes, so the agent's comment, tags
   or escalation never re-queue the incident; a new alert, a human comment or a severity change does.
 
@@ -161,13 +161,13 @@ def _send_deferred_dispatch(job, delay):
             scope, str(job.get("incident_id", "")), str(job.get("hash", "legacy")), getattr(sent, "id", None))
 
 
-def _reschedule_active_dispatch(job, delay):
+def _reschedule_active_dispatch(job, delay, preserve_due=False):
     """Schedule a duplicate delivery check without changing the active generation's status."""
     try:
         sent = _queue().send_message(json.dumps(job), visibility_timeout=max(60, int(delay)))
     except Exception as exc:
         scope = os.environ.get("MCP_TENANT_SCOPE", "").strip()
-        if scope:
+        if scope and not preserve_due:
             shared_state.incident_dispatch_queue_clear_next_attempt(
                 scope, str(job.get("incident_id", "")), str(job.get("hash", "legacy")))
         logging.warning("Active incident dispatch reschedule failed error_type=%s; current message will retry",
@@ -783,6 +783,12 @@ def _run_orchestrator_message(msg: func.QueueMessage) -> None:
                         iid, claim.get("status"), claim.get("error_type"))
         return
     if action == "wait":
+        # A retry queue send may have failed after its durable due time was saved.
+        # Ensure host redelivery leaves a wake-up message instead of consuming it.
+        if claim.get("error_type") == "transient_response_failure":
+            due = claim.get("next_attempt_at")
+            delay = max(60, int((due - datetime.now(timezone.utc)).total_seconds()) + 1)
+            _reschedule_active_dispatch(job, delay, preserve_due=True)
         return  # another delivery already scheduled the next check
     if action == "defer_same":
         _reschedule_active_dispatch(job, 300)
@@ -896,6 +902,14 @@ def _run_orchestrator_message(msg: func.QueueMessage) -> None:
         logging.warning("Dispatcher: incident %s response remains %s; resume scheduled in %ss", iid, status, delay)
         return
     table.upsert_entity(entity, mode=UpdateMode.MERGE)
+    error = resp.get("error") or {}
+    if (status == "failed" and isinstance(error, dict)
+            and error.get("code") in ("server_error", "rate_limit_exceeded")
+            and shared_state.incident_dispatch_queue_retry_failed(
+                scope, iid, str(job.get("hash", "legacy")), response_id)):
+        _reschedule_active_dispatch(job, 300, preserve_due=True)
+        logging.warning("Dispatcher: incident %s transient response failure; retry scheduled in 300s", iid)
+        return
     _mirror_dispatch(job, "failed", response_id=response_id, error_type=f"response_status_{status or 'unknown'}")
     logging.error("Dispatcher: incident %s response ended with terminal status=%s; no new investigation will be started",
                   iid, status or "unknown")

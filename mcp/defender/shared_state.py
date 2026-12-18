@@ -400,6 +400,7 @@ def incident_dispatch_queue_claim(tenant_scope, incident_id, state_hash, reason,
             if status == "deferred" and next_attempt_at and next_attempt_at > now:
                 conn.commit()
                 return {"action": "wait", "response_id": response_id,
+                        "error_type": error_type,
                         "next_attempt_at": next_attempt_at, "attempt_count": attempt_count}
             if error_type == "completed_without_comment":
                 if attempt_count >= 2:
@@ -460,6 +461,21 @@ def incident_dispatch_queue_store_response(tenant_scope, incident_id, state_hash
         stored = cur.rowcount == 1
         conn.commit()
         return stored
+
+
+def incident_dispatch_queue_retry_failed(tenant_scope, incident_id, state_hash, response_id):
+    """Retry a confirmed failed response at most twice; unknown POST outcomes must never use this path."""
+    with connection() as conn, conn.cursor() as cur:
+        cur.execute("""UPDATE incident_dispatch_queue SET status='deferred',response_id=NULL,
+                       started_at=NULL,finished_at=NULL,error_type='transient_response_failure',
+                       next_attempt_at=now()+interval '300 seconds',updated_at=now()
+                       WHERE tenant_scope=%s AND incident_id=%s AND state_hash=%s
+                       AND status='running' AND response_id=%s AND attempt_count<3
+                       RETURNING next_attempt_at""",
+                    (tenant_scope, incident_id, state_hash, response_id))
+        row = cur.fetchone()
+        conn.commit()
+        return row[0] if row else None
 
 
 def incident_dispatch_queue_defer(tenant_scope, incident_id, state_hash, delay_seconds,
