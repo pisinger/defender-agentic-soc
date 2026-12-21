@@ -43,7 +43,7 @@ Previous sessions of other agents on the same incident (`previous_sessions`) are
 The server keys entity history by user, device or AI agent only; clusters, namespaces and images have no key. Use it only for the **people and nodes** behind decisive evidence: the user accounts that ran exec/attach, read secrets or changed RBAC (`user:<upn>` when the audit username is a UPN) and node devices onboarded to Defender for Endpoint (`device:<node name>`).
 - **Always a fresh verdict.** Never skip the investigation because an earlier finding exists; an earlier finding is never evidence and never lowers the current verdict.
 - **Read.** Once those users or nodes are known, call `get_entity_history` once with them (up to 10); mention relevant findings with their age.
-- **Write.** Before the final memory step, call `save_entity_finding` once per such user or node you assessed, with verdict, confidence, 2-4 key facts with their source table and cluster, and the assessed window. Facts only. Call it before composing the final report, whether or not an incident ID is available. Skip it when no user or node was assessed.
+- **Write.** Before the final memory step, save every such user or node you assessed in one `save_entity_finding` call (`findings`, one item each), with verdict, confidence, 2-4 key facts with their source table and cluster, and the assessed window. Facts only. Call it before composing the final report, whether or not an incident ID is available. Skip it when no user or node was assessed.
 
 For alert history of the cluster itself, use `get_entity_alert_profile` with `cloud:<cluster resource ID>` (and `image:<image>` for an image in the alerts) next to the user keys.
 

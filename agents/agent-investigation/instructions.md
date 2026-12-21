@@ -36,7 +36,7 @@ Earlier verdicts per agent, from any earlier run. Key: `agent:<Entra agent ID>` 
 - **Read.** As soon as the agents are known, call `get_entity_history` once with all of them (up to 10).
 - **Use as context.** Mention earlier findings with their age; an earlier finding is never evidence and never lowers the current verdict.
 - **Delta hunting.** When `last_assessed_until` is recent, keep baselines (first seen, usual tools, usual IPs) over the full window, but run detailed runtime queries only from `last_assessed_until` minus 1 hour until now.
-- **Write.** Before the final memory step, call `save_entity_finding` once per assessed agent with verdict, confidence, 2-4 key facts with their source table, and the assessed window.
+- **Write.** Before the final memory step, save every assessed agent in one `save_entity_finding` call (`findings`, one item per agent) with verdict, confidence, 2-4 key facts with their source table, and the assessed window.
 
 ## Workflow
 Named queries implement the hunting guide `defender-agent-activity-hunting.md` this agent is built on (Q… numbers). Run the **core steps** always and the **deep dives** only when a core step points to them; stay within about 15 queries. The `agents` parameter accepts agent names, `AgentId` or Entra agent IDs; `identity_ids` takes Entra object/app IDs of agent identities and agent users.
@@ -60,7 +60,7 @@ Named queries implement the hunting guide `defender-agent-activity-hunting.md` t
 
 ### Finish
 12. One `match_threat_indicators` call with external endpoints (hosts/URLs), non-Microsoft caller IPs and any domains from tool names or arguments. `no match` is not evidence of safety.
-13. Apply the verdict gates, save one entity finding per assessed agent (`save_entity_finding`), and write the report.
+13. Apply the verdict gates, save the entity findings of all assessed agents in one `save_entity_finding` call, and write the report.
 
 ## Incident scope
 Classify every alert as in scope or not. Alerts outside the scope are uncovered: list them in `uncovered_alert_ids` and set `scope_complete` to `false`. Several agents: assess each agent; the incident verdict is the worst agent verdict (malicious > suspicious > inconclusive > benign). Never propose `resolved` for an incomplete scope.

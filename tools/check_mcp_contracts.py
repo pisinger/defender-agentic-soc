@@ -1073,6 +1073,131 @@ class KqlStructureContracts(unittest.TestCase):
                 self.assertEqual(f._single_query(query), expected)
 
 
+class BuiltinAccountContracts(unittest.IsolatedAsyncioTestCase):
+    def test_builtin_accounts_are_recognized_and_real_accounts_are_not(self):
+        for value in ("system@nt authority", "NT AUTHORITY\\SYSTEM", "system", "LOCAL SERVICE", "network service",
+                      "NT AUTHORITY\\NETWORK SERVICE", "S-1-5-18", "s-1-5-20", "S-1-5-90-0-3", "Window Manager\\DWM-1",
+                      "umfd-0", "NT SERVICE\\TrustedInstaller", "IIS APPPOOL\\DefaultAppPool", "anonymous logon"):
+            with self.subTest(value=value):
+                self.assertTrue(f._builtin_account(value))
+        self.assertTrue(f._builtin_account("system", domain="NT AUTHORITY"))
+        for value in ("system@contoso.com", "alice@contoso.com", "CONTOSO\\system", "S-1-5-21-1-2-3-500", "systemadmin", "", None):
+            with self.subTest(value=value):
+                self.assertFalse(f._builtin_account(value))
+
+    def test_builtin_user_evidence_becomes_local_account_and_is_not_routed(self):
+        evidence = [{"@odata.type": "#microsoft.graph.security.userEvidence", "verdict": "suspicious",
+                     "userAccount": {"userPrincipalName": "system@nt authority", "accountName": "system", "domainName": "NT AUTHORITY"}},
+                    {"@odata.type": "#microsoft.graph.security.userEvidence",
+                     "userAccount": {"accountName": "local service", "domainName": "NT AUTHORITY", "userSid": "S-1-5-19"}},
+                    {"@odata.type": "#microsoft.graph.security.userEvidence",
+                     "userAccount": {"userPrincipalName": "alice@contoso.com", "accountName": "alice"}},
+                    {"@odata.type": "#microsoft.graph.security.deviceEvidence", "deviceDnsName": "pc-fixture"}]
+        entities = f._compact_entities(evidence)
+        self.assertEqual([e["kind"] for e in entities], ["local_account", "local_account", "user", "device"])
+        self.assertEqual(entities[0]["userPrincipalName"], "system@nt authority")
+        index = f._incident_entities([{"id": "a1", "entities": entities}])
+        self.assertEqual(sorted(i["id"] for i in index), ["alice@contoso.com", "pc-fixture"])
+        self.assertEqual(f._entity_keys([{"entities": entities}]), ["user:alice@contoso.com", "device:pc-fixture"])
+        definitions = f._compact_entity_definitions([{"entityType": "user", "entityIdentifier": "sid", "identifierValue": "S-1-5-18"},
+                                                     {"entityType": "user", "entityIdentifier": "userPrincipalName", "identifierValue": "bob@contoso.com"}])
+        self.assertEqual([d["kind"] for d in definitions], ["local_account", "user"])
+        real = [{"@odata.type": "#microsoft.graph.security.userEvidence",
+                 "userAccount": {"userPrincipalName": "system@contoso.com", "accountName": "system"}},
+                {"@odata.type": "#microsoft.graph.security.userEvidence",
+                 "userAccount": {"accountName": "system", "domainName": "NT AUTHORITY", "azureAdUserId": "00000000-0000-0000-0000-000000000001"}}]
+        self.assertEqual([e["kind"] for e in f._compact_entities(real)], ["user", "user"])
+
+    def test_builtin_accounts_are_rejected_as_entity_keys(self):
+        for value in ("user:system@nt authority", "user:NT AUTHORITY\\SYSTEM", "user:s-1-5-18"):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ValueError, "built-in local account"):
+                    f._entity_key(value)
+                with self.assertRaisesRegex(ValueError, "built-in local account"):
+                    f._work_key(value)
+                try:
+                    f._entity_key(value)
+                except ValueError as exc:
+                    self.assertEqual(f._validation_failure_code("get_entity_history", exc), "entity_builtin_account")
+        self.assertEqual(f._entity_key("user:Alice@Contoso.com"), "user:alice@contoso.com")
+        self.assertEqual(f._work_key("device:system")[0], "device:system")
+        self.assertEqual(f._work_key("user:system@nt authority", allow_builtin=True)[0], "user:system@nt authority")
+        self.assertTrue(f._builtin_account("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"))
+        self.assertEqual(f._split_builtin_keys(["device:pc01", "user:system@nt authority", "user:alice@contoso.com"]),
+                         (["device:pc01", "user:alice@contoso.com"], ["user:system@nt authority"]))
+        self.assertEqual(f._validation_failure_code("save_entity_finding", ValueError("findings[0]: verdict must be one of")),
+                         "entity_finding_verdict_invalid")
+
+    async def test_lists_skip_builtin_accounts_instead_of_failing(self):
+        history = MagicMock(return_value=[])
+        with patch.object(f, "_memory_scope", return_value="scope"), patch.object(state, "entity_history", history):
+            out = await f.get_entity_history({"entities": ["device:pc01", "user:system@nt authority"]})
+            self.assertEqual(list(out["entities"]), ["device:pc01"])
+            self.assertEqual(out["skipped_builtin_accounts"], ["user:system@nt authority"])
+            with self.assertRaisesRegex(ValueError, "all entities are built-in"):
+                await f.get_entity_history({"entities": ["user:system@nt authority"]})
+        with self.assertRaisesRegex(ValueError, r"findings\[0\]: user:system@nt authority is a built-in"):
+            f._entity_finding_item({"entity": "user:system@nt authority"}, "findings[0]: ")
+
+
+class EntityFindingBatchContracts(unittest.IsolatedAsyncioTestCase):
+    def finding(self, entity, **extra):
+        return {"entity": entity, "verdict": "benign", "confidence": 60,
+                "evidence": ["DeviceProcessEvents: no suspicious process in window"], **extra}
+
+    async def call(self, args, saved=0):
+        save = MagicMock(side_effect=lambda scope, scenario, run_key, incident, author, items: list(range(1, len(items) + 1)))
+        token = f._RUN.set({"scenario": "ps-device-investigation", "trace_id": "trace", "agent_name": "dev", "agent_version": "1"})
+        try:
+            with patch.object(f, "_memory_scope", return_value="scope"), patch.object(state, "enabled", return_value=True), \
+                 patch.object(state, "entity_findings_run_count", return_value=saved), patch.object(state, "entity_save_many", save):
+                return await f.save_entity_finding(args), save
+        finally:
+            f._RUN.reset(token)
+
+    async def test_batch_saves_all_entities_in_one_call(self):
+        out, save = await self.call({"findings": [self.finding("device:PC01"), self.finding("device:pc02", verdict="suspicious",
+                                                  window_start="2026-12-10T00:00:00Z", window_end="2026-12-20T00:00:00Z")]})
+        self.assertEqual(out, {"saved": True, "count": 2, "findings": [{"entity": "device:pc01", "finding_id": 1},
+                                                                        {"entity": "device:pc02", "finding_id": 2}]})
+        self.assertEqual(save.call_count, 1)
+        items = save.call_args.args[5]
+        self.assertEqual([i[0] for i in items], ["device:pc01", "device:pc02"])
+        self.assertEqual(items[1][1], "suspicious")
+
+    async def test_single_entity_form_still_works(self):
+        out, save = await self.call(self.finding("user:alice@contoso.com"))
+        self.assertEqual(out, {"saved": True, "finding_id": 1, "entity": "user:alice@contoso.com"})
+
+    async def test_batch_is_validated_before_anything_is_saved(self):
+        cases = [({"findings": []}, "findings must be a list"),
+                 ({"findings": [self.finding(f"device:pc{n}") for n in range(11)]}, "findings must be a list"),
+                 ({"findings": ["device:pc01"]}, "findings must be a list"),
+                 ({"findings": [self.finding("device:pc01")], "entity": "device:pc01"}, "not both"),
+                 ({"findings": [self.finding("device:pc01"), self.finding("device:PC01")]}, "each entity once"),
+                 ({"findings": [self.finding("device:pc01"), self.finding("device:pc02", verdict="bad")]}, r"findings\[1\]: verdict"),
+                 ({"findings": [self.finding("user:system@nt authority")]}, "built-in local account")]
+        for args, message in cases:
+            with self.subTest(message=message):
+                save = MagicMock()
+                with patch.object(state, "entity_save_many", save):
+                    with self.assertRaisesRegex(ValueError, message):
+                        await self.call(args)
+        with self.assertRaisesRegex(ValueError, r"at most 10 entity findings per run \(8 already saved\)"):
+            await self.call({"findings": [self.finding("device:pc01"), self.finding("device:pc02"), self.finding("device:pc03")]}, saved=8)
+        out, _ = await self.call({"findings": [self.finding("device:pc01"), self.finding("device:pc02")]}, saved=8)
+        self.assertEqual(out["count"], 2)
+
+    def test_failure_codes_stay_stable(self):
+        for message, code in (("findings must name each entity once; merge", "entity_finding_duplicate_entity"),
+                              ("pass either findings or the single-entity fields, not both", "entity_finding_arguments_conflict"),
+                              ("findings must be a list of 1 to 10 finding objects", "entity_finding_findings_invalid"),
+                              ("findings[1]: verdict must be one of", "entity_finding_verdict_invalid"),
+                              ("at most 10 entity findings per run (8 already saved)", "entity_finding_save_limit")):
+            with self.subTest(code=code):
+                self.assertEqual(f._validation_failure_code("save_entity_finding", ValueError(message)), code)
+
+
 class EntityWorkContracts(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.patches = [patch.object(f, "_resolve_incident", AsyncMock(return_value=("123", None, None))),
@@ -1104,6 +1229,14 @@ class EntityWorkContracts(unittest.IsolatedAsyncioTestCase):
         scope, incident, specialist, items, trace, fresh = assign.call_args.args
         self.assertEqual((specialist, fresh), ("ps-device-investigation", True))
         self.assertEqual(items, [("device:pc01", "device:PC01", 1), ("device:pc02", "device:pc02", 1)])
+        out = await self.call("ps-incident-orchestrator", {"action": "assign", "specialist": "ps-user-investigation",
+                              "entities": [{"entity": "user:system@nt authority"}, {"entity": "user:alice@contoso.com"}]},
+                              entity_work_assign=assign)
+        self.assertEqual((out["assigned"], out["skipped_builtin_accounts"]), (1, ["user:system@nt authority"]))
+        self.assertEqual([i[0] for i in assign.call_args.args[3]], ["user:alice@contoso.com"])
+        with self.assertRaisesRegex(ValueError, "all entities are built-in"):
+            await self.call("ps-incident-orchestrator", {"action": "assign", "specialist": "ps-user-investigation",
+                            "entities": [{"entity": "user:NT AUTHORITY\\SYSTEM"}]}, entity_work_assign=assign)
         for bad in ({"specialist": "ps-cloud-posture"}, {"entities": []}, {"entities": [{"entity": "printer:x"}]},
                     {"entities": [{"entity": "device:x", "priority": 0}]}, {"entities": [{"entity": "device:x"}] * 51},
                     {"fresh": "yes"}, {"entities": [{"entity": "device:a\nb"}]}):

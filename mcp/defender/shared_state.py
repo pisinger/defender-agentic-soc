@@ -1275,17 +1275,35 @@ def ltm_get(tenant_scope, entities, categories, limit):
 
 def entity_save(tenant_scope, entity_key, scenario, run_key, incident_id, verdict, confidence, evidence,
                 window_start, window_end, author):
+    return entity_save_many(tenant_scope, scenario, run_key, incident_id, author,
+                            [(entity_key, verdict, confidence, evidence, window_start, window_end)])[0]
+
+
+def entity_save_many(tenant_scope, scenario, run_key, incident_id, author, items):
+    """Store several entity findings of one run in one transaction: all or none. items are
+    (entity_key, verdict, confidence, evidence, window_start, window_end) tuples; returns finding IDs in order."""
+    ids = []
     with connection() as conn, conn.cursor() as cur:
-        cur.execute("""INSERT INTO entity_findings(tenant_scope,entity_key,scenario,run_key,incident_id,verdict,confidence,evidence,window_start,window_end,created_by)
-                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s) RETURNING finding_id""",
-                    (tenant_scope, entity_key, scenario, run_key, incident_id, verdict, confidence, json.dumps(evidence),
-                     window_start, window_end, author))
-        finding_id = cur.fetchone()[0]
-        cur.execute("""DELETE FROM entity_findings WHERE tenant_scope=%s AND entity_key=%s AND finding_id NOT IN
-                         (SELECT finding_id FROM entity_findings WHERE tenant_scope=%s AND entity_key=%s ORDER BY created_at DESC LIMIT %s)""",
-                    (tenant_scope, entity_key, tenant_scope, entity_key, ENTITY_HISTORY_MAX))
+        for entity_key, verdict, confidence, evidence, window_start, window_end in items:
+            cur.execute("""INSERT INTO entity_findings(tenant_scope,entity_key,scenario,run_key,incident_id,verdict,confidence,evidence,window_start,window_end,created_by)
+                           VALUES (%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s) RETURNING finding_id""",
+                        (tenant_scope, entity_key, scenario, run_key, incident_id, verdict, confidence, json.dumps(evidence),
+                         window_start, window_end, author))
+            ids.append(cur.fetchone()[0])
+            cur.execute("""DELETE FROM entity_findings WHERE tenant_scope=%s AND entity_key=%s AND finding_id NOT IN
+                             (SELECT finding_id FROM entity_findings WHERE tenant_scope=%s AND entity_key=%s ORDER BY created_at DESC LIMIT %s)""",
+                        (tenant_scope, entity_key, tenant_scope, entity_key, ENTITY_HISTORY_MAX))
         conn.commit()
-        return finding_id
+    return ids
+
+
+def entity_findings_run_count(tenant_scope, run_key):
+    """Entity findings this run already saved, for the per-run cap (counts findings, not tool calls)."""
+    with connection() as conn, conn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM entity_findings WHERE tenant_scope=%s AND run_key=%s", (tenant_scope, run_key))
+        n = cur.fetchone()[0]
+        conn.commit()
+        return n
 
 
 def _retry_deadlock(fn):
