@@ -44,7 +44,7 @@ kql: |-
       | project Timestamp, ActionType, AppKey, TargetName = coalesce(TargetName, ObjectName), Upn, Mods, IPAddress, CountryCode;
   let Known = Consents | where Timestamp < {start} | distinct AppKey;
   let Apps = OAuthAppInfo
-      | where Timestamp between (({end} - 3d) .. {end})
+      | where Timestamp between (({end} - 30d) .. {end})  // rows only on change, full snapshot twice a month
       | summarize arg_max(Timestamp, AppName, PrivilegeLevel, VerifiedPublisher, AppOrigin, ConsentedUsersCount, ServicePrincipalId, AddedOnTime) by OAuthAppId
       | project AppKey = tolower(OAuthAppId), SpKey = tolower(ServicePrincipalId), AppName, PrivilegeLevel, Publisher = tostring(VerifiedPublisher.displayName),
           AppOrigin, ConsentedUsersCount, AddedOnTime;

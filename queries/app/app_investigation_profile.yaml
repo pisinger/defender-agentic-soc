@@ -1,7 +1,7 @@
 id: app_investigation_profile
 title: Investigation profile of one or more OAuth apps
 description: 'Drill-down for apps identified by an incident alert or hunt and passed in app_ids (application/client ID or service principal object ID): one row per finding
-  across sections inventory (latest OAuthAppInfo snapshots from the three days before query execution), signins (service
+  across sections inventory (latest OAuthAppInfo row per app from the 30 days before query execution), signins (service
   principal sign-ins by result and country), graph (top Microsoft Graph request paths), audit (Entra audit operations on or by the
   app with actors) and alerts (alerts with the app as evidence). Run after a hunt query surfaced the app.'
 scenarios:
@@ -26,7 +26,7 @@ params:
 kql: |-
   let Ids = {app_ids};
   let Inventory = OAuthAppInfo
-      | where Timestamp > ago(3d)
+      | where Timestamp > ago(30d)  // rows only on change, full snapshot twice a month
       | where OAuthAppId in~ (Ids) or ServicePrincipalId in~ (Ids)
       | summarize arg_max(Timestamp, *) by OAuthAppId
       | mv-apply p = Permissions on (summarize HighPermissions = make_set_if(strcat(tostring(parse_json(tostring(p)).PermissionValue), " (",

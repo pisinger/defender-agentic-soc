@@ -32,7 +32,7 @@ params:
 kql: |-
   let StaleDays = {stale_days};
   let Apps = OAuthAppInfo
-      | where Timestamp between (({end} - 3d) .. {end})
+      | where Timestamp between (({end} - 30d) .. {end})  // rows only on change, full snapshot twice a month
       | summarize arg_max(Timestamp, *) by OAuthAppId
       | where AppStatus == "Enabled"
       | where array_length({app_ids}) == 0 or OAuthAppId in~ ({app_ids}) or ServicePrincipalId in~ ({app_ids})

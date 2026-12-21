@@ -1,6 +1,6 @@
 id: app_privileged_unverified
 title: Highly privileged OAuth apps from unverified or external publishers
-description: Enabled OAuth apps (latest OAuthAppInfo snapshot) with high privilege level, high-privilege permissions or
+description: Enabled OAuth apps (latest OAuthAppInfo row per app from the 30 days before the window end) with high privilege level, high-privilege permissions or
   privileged Entra roles that have no verified publisher or come from another tenant, with their sensitive permissions,
   admin consent, consented users, last use and Defender risk score. Set require_untrusted to 0 to list every high-privilege
   app. A posture lead; confirm the owner and business need before acting.
@@ -32,7 +32,7 @@ params:
 kql: |-
   let SensitivePerm = @"(?i)(ReadWrite\.All|FullControl|full_access|^Directory\.|^RoleManagement\.|AppRoleAssignment|^Application\.ReadWrite|^Mail\.|MailboxSettings|^Files\.(Read|ReadWrite)\.All|^Sites\.(Read|ReadWrite|Manage)\.All|^Policy\.ReadWrite|^User\.ReadWrite|^Group\.ReadWrite|^EWS\.|ManageAsApp|^Chat\.Read|^Notes\.Read\.All)";
   OAuthAppInfo
-  | where Timestamp between ({start} .. {end})
+  | where Timestamp between (({end} - 30d) .. {end})  // rows only on change, full snapshot twice a month
   | summarize arg_max(Timestamp, *) by OAuthAppId
   | where AppStatus == "Enabled"
   | where array_length({app_ids}) == 0 or OAuthAppId in~ ({app_ids}) or ServicePrincipalId in~ ({app_ids})
