@@ -65,6 +65,16 @@ param reportingMailboxUpn string = ''
 param incidentWriteEnabled bool = true
 @description('Global switch for orchestrator-created Defender incident case tasks. Requires Graph CaseManagement.ReadWrite.All and case_task_write policy.')
 param caseTaskWriteEnabled bool = false
+@description('Incident comments per orchestrator run: 1 = one comment within the Defender limit; 2-5 = split into up to that many parts.')
+@minValue(1)
+@maxValue(5)
+param incidentCommentMaxParts int = 1
+@description('AI comments per incident per 24 hours across all agents; MCP and Jobs both enforce it.')
+@minValue(1)
+@maxValue(20)
+param incidentMaxAiComments int = 5
+@description('With case writes enabled, attach the run report to the incident case.')
+param incidentReportAttachment bool = true
 @description('Extra base tag when the orchestrator writes.')
 param incidentTagOrchestrated string = 'ps-ai-orchestrator'
 @description('Optional Sentinel (Log Analytics) workspace customer ID: the daily footprint refresh reads its Usage table (tables with data, custom _CL tables). Empty = skipped.')
@@ -222,6 +232,9 @@ module functionMcp 'function-mcp/function-app.bicep' = {
     huntAlertsEnabled: huntAlertsEnabled
     incidentWriteEnabled: incidentWriteEnabled
     caseTaskWriteEnabled: caseTaskWriteEnabled
+    incidentCommentMaxParts: incidentCommentMaxParts
+    incidentMaxAiComments: incidentMaxAiComments
+    incidentReportAttachment: incidentReportAttachment
     sentinelWorkspaceId: sentinelWorkspaceId
     sentinelHuntFallbackEnabled: sentinelHuntFallbackEnabled
     agentFullBlock: agentFullBlock
@@ -301,6 +314,7 @@ module functionDispatcher 'function-dispatcher/dispatcher-app.bicep' = {
     dispatcherMode: dispatcherMode
     agentHarness: agentHarness
     agentFullBlock: agentFullBlock
+    incidentMaxAiComments: incidentMaxAiComments
     initialLookbackDays: dispatcherInitialLookbackDays
     maxRunsPerDay: dispatcherMaxRunsPerDay
     huntCampaignsJson: huntCampaignsJson

@@ -35,6 +35,16 @@ param huntAlertsMaxPerRun int = 3
 param incidentWriteEnabled bool = true
 @description('Global switch for orchestrator-created Defender incident case tasks. Requires CaseManagement.ReadWrite.All and case_task_write policy.')
 param caseTaskWriteEnabled bool = false
+@description('Incident comments per orchestrator run: 1 = one comment within the Defender limit; 2-5 = split into up to that many parts.')
+@minValue(1)
+@maxValue(5)
+param incidentCommentMaxParts int = 1
+@description('AI comments per incident per 24 hours across all agents; MCP and Jobs both enforce it.')
+@minValue(1)
+@maxValue(20)
+param incidentMaxAiComments int = 5
+@description('With case writes enabled, attach the run report to the incident case.')
+param incidentReportAttachment bool = true
 @description('Emergency switch: deny every MCP tool invocation.')
 param agentFullBlock bool = false
 @description('Base tag the server adds when the orchestrator writes (customer-specific).')
@@ -108,6 +118,9 @@ resource function 'Microsoft.Web/sites@2024-04-01' = {
         { name: 'HUNT_ALERTS_MAX_PER_RUN', value: string(huntAlertsMaxPerRun) }
         { name: 'INCIDENT_WRITE_ENABLED', value: string(incidentWriteEnabled) }
         { name: 'CASE_TASK_WRITE_ENABLED', value: string(caseTaskWriteEnabled) }
+        { name: 'INCIDENT_COMMENT_MAX_PARTS', value: string(incidentCommentMaxParts) }
+        { name: 'INCIDENT_MAX_AI_COMMENTS', value: string(incidentMaxAiComments) }
+        { name: 'INCIDENT_REPORT_ATTACHMENT', value: string(incidentReportAttachment) }
         { name: 'AGENT_FULL_BLOCK', value: string(agentFullBlock) }
         { name: 'INCIDENT_TAG_ORCHESTRATED', value: incidentTagOrchestrated }
         { name: 'APP_ROLE', value: 'mcp' }

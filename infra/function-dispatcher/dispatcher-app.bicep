@@ -25,6 +25,10 @@ param stateTableName string = 'dispatcherstate'
 param dispatcherMode string = 'dryrun'
 @description('Emergency switch: stop automatic agent starts and resumes in this Jobs Function.')
 param agentFullBlock bool = false
+@description('AI comments per incident per 24 hours; must match the MCP setting.')
+@minValue(1)
+@maxValue(20)
+param incidentMaxAiComments int = 5
 @description('First run only: how far back to fetch incidents (days). Larger backlogs are a deliberate choice.')
 @minValue(1)
 @maxValue(30)
@@ -108,6 +112,7 @@ resource dispatcher 'Microsoft.Web/sites@2024-04-01' = {
         { name: 'ORCHESTRATOR_AGENT', value: orchestratorAgentName }
         { name: 'DISPATCHER_MODE', value: dispatcherMode }
         { name: 'AGENT_FULL_BLOCK', value: string(agentFullBlock) }
+        { name: 'INCIDENT_MAX_AI_COMMENTS', value: string(incidentMaxAiComments) }
         { name: 'DISPATCHER_INITIAL_LOOKBACK_DAYS', value: string(initialLookbackDays) }
         { name: 'DISPATCHER_MIN_SEVERITY', value: minSeverity }
         { name: 'DISPATCHER_INCLUDE_INFORMATIONAL', value: string(includeInformational) }

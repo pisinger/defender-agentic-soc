@@ -64,10 +64,12 @@ Other retention windows, query admission limits, and cache rules are constants i
 | `A2A_SEGMENT_MAX_SECONDS` | MCP | `300` seconds | Not set. A clock older than this belongs to a call Foundry already cut, so the next call (an orchestrator retry) restarts it. Range: hard value + 30 to 900. |
 | `HUNT_CONCURRENCY` | Both/shared runtime | `2` | Not set. Per-process hunting semaphore; shared admission limits also apply. |
 | `INCIDENT_WRITE_ENABLED` | MCP | `false` | `true`; scenario policies and server limits still apply. |
-| `CASE_TASK_WRITE_ENABLED` | MCP | `false` | `true` in the current deployment's ignored `deployment.env`; fresh deployments default to false. Orchestrator policy and Graph case permission also required. |
+| `CASE_TASK_WRITE_ENABLED` | MCP | `false` | `true` in the current deployment's ignored `deployment.env`; fresh deployments default to false. Orchestrator policy and Graph case permission also required. Also enables the full-report attachment on the incident case (see `INCIDENT_REPORT_ATTACHMENT`). |
 | `HUNT_ALERTS_ENABLED` | Both | `false` | `true`; MCP hunt-alert gate and Jobs ingestion-alert gate. |
 | `HUNT_ALERTS_MAX_PER_RUN` | MCP | `3` | Same; Bicep accepts 1–10. |
-| `INCIDENT_MAX_AI_COMMENTS` | Both | `5` | Not set. Daily AI-comment cap per incident; Jobs recognizes cap when verifying completion. |
+| `INCIDENT_MAX_AI_COMMENTS` | Both | `5` | Set from `deployment.env` (validated 1-20) on both apps, full and code-only deploys. Daily AI-comment cap per incident; Jobs recognizes cap when verifying completion. |
+| `INCIDENT_REPORT_ATTACHMENT` | MCP | `true` | Set from `deployment.env` (`true`/`false`) on full and code-only deploys. With `CASE_TASK_WRITE_ENABLED=true`, an orchestrator run that wrote an incident comment attaches its full Markdown report (orchestrator report plus the specialist reports from the run archive, up to 1 MB) to the incident's Defender case through Graph beta case attachments at its final `save_agent_run_artifact` call; the comment footer points to it. Analysts download it from the case's Attachments tab. `false` turns only the attachment off. A failed attachment never blocks the comment. |
+| `INCIDENT_COMMENT_MAX_PARTS` | MCP | `1` | Set from `deployment.env` (`INCIDENT_COMMENT_MAX_PARTS`, validated 1-5) on full and code-only deploys. `1`: one AI comment per run within the 1,000-character Defender limit, points filled by priority and left-out points counted in the footer. `2`-`5`: legacy rendering split by category into up to that many parts. |
 | `INCIDENT_WRITES_PER_HOUR` | MCP | `20` | Not set. Successful comment, tag and escalation calls per agent per rolling hour, across all runs and incidents. |
 | `INCIDENT_COMMENT_FORMAT` | MCP | `html` | Not set. `text` selects plain text. |
 | `INCIDENT_TAG_ORCHESTRATED` | MCP | `ps-ai-orchestrator` | Same; empty falls back to default. |

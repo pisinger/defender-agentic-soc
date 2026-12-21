@@ -427,6 +427,15 @@ $incidentTagOrchestrated = if ($env:INCIDENT_TAG_ORCHESTRATED) { $env:INCIDENT_T
 $caseTaskWriteRaw = Resolve-Setting 'CASE_TASK_WRITE_ENABLED' { 'false' } 'default'
 if ($caseTaskWriteRaw.ToLowerInvariant() -notin 'true', 'false') { throw 'CASE_TASK_WRITE_ENABLED must be true or false.' }
 $caseTaskWriteEnabled = $caseTaskWriteRaw.ToLowerInvariant() -eq 'true'
+$incidentCommentMaxPartsRaw = Resolve-Setting 'INCIDENT_COMMENT_MAX_PARTS' { '1' } 'default'
+if ($incidentCommentMaxPartsRaw -notmatch '^[1-5]$') { throw 'INCIDENT_COMMENT_MAX_PARTS must be a whole number from 1 to 5.' }
+$incidentCommentMaxParts = [int]$incidentCommentMaxPartsRaw
+$incidentMaxAiCommentsRaw = Resolve-Setting 'INCIDENT_MAX_AI_COMMENTS' { '5' } 'default'
+if ($incidentMaxAiCommentsRaw -notmatch '^\d{1,2}$' -or [int]$incidentMaxAiCommentsRaw -lt 1 -or [int]$incidentMaxAiCommentsRaw -gt 20) { throw 'INCIDENT_MAX_AI_COMMENTS must be a whole number from 1 to 20.' }
+$incidentMaxAiComments = [int]$incidentMaxAiCommentsRaw
+$incidentReportAttachmentRaw = Resolve-Setting 'INCIDENT_REPORT_ATTACHMENT' { 'true' } 'default'
+if ($incidentReportAttachmentRaw.ToLowerInvariant() -notin 'true', 'false') { throw 'INCIDENT_REPORT_ATTACHMENT must be true or false.' }
+$incidentReportAttachment = $incidentReportAttachmentRaw.ToLowerInvariant() -eq 'true'
 # Optional Sentinel workspace (resource ID) for the footprint data sources: the Function reads its Usage table.
 # Ask on interactive deployments when omitted; unattended runs keep Sentinel disabled and report that choice.
 $sentinelWorkspaceResourceId = if ($env:SENTINEL_WORKSPACE_RESOURCE_ID) { $env:SENTINEL_WORKSPACE_RESOURCE_ID } else { [string]$fromFile['SENTINEL_WORKSPACE_RESOURCE_ID'] }
@@ -467,7 +476,7 @@ function Get-InfraHash {
         mailbox = $reportingMailboxUpn; pgServer = [string]$fromFile['POSTGRES_SERVER_NAME']; pgLocation = [string]$fromFile['POSTGRES_LOCATION']
         pgSku = [string]$fromFile['POSTGRES_SKU']; pgLocations = $(if ($env:POSTGRES_LOCATIONS) { $env:POSTGRES_LOCATIONS } else { "$location,norwayeast,germanywestcentral,northeurope,westeurope" }); pgAdmin = $(if ($env:POSTGRES_ENTRA_ADMIN_OBJECT_ID) { $env:POSTGRES_ENTRA_ADMIN_OBJECT_ID } else { [string]$fromFile['POSTGRES_ENTRA_ADMIN'] })
         dispatcherMode = $dispatcherMode; agentHarness = $agentHarness; lookback = $dispatcherLookback; parallel = $dispatcherParallel; skipAssigned = $dispatcherSkipAssigned; ingestionAlerts = $ingestionAlerts
-        orchestratedTag = $incidentTagOrchestrated; caseTaskWriteEnabled = $caseTaskWriteEnabled; sentinel = $sentinelWorkspaceId
+        orchestratedTag = $incidentTagOrchestrated; caseTaskWriteEnabled = $caseTaskWriteEnabled; incidentCommentMaxParts = $incidentCommentMaxParts; incidentMaxAiComments = $incidentMaxAiComments; incidentReportAttachment = $incidentReportAttachment; sentinel = $sentinelWorkspaceId
         sentinelHuntFallbackEnabled = $sentinelHuntFallbackEnabled
         gateway = $(if ($env:GATEWAY_MCP_URL) { $env:GATEWAY_MCP_URL } else { [string]$fromFile['GATEWAY_MCP_URL'] })
         connections = (Get-ConnectionPlan | ConvertTo-Json -Depth 8 -Compress)
@@ -618,6 +627,9 @@ $baseParams = @{
     huntCampaignsJson = @{ value = $huntCampaignsJson }
     agentFullBlock = @{ value = $agentFullBlock }
     caseTaskWriteEnabled = @{ value = $caseTaskWriteEnabled }
+    incidentCommentMaxParts = @{ value = $incidentCommentMaxParts }
+    incidentMaxAiComments = @{ value = $incidentMaxAiComments }
+    incidentReportAttachment = @{ value = $incidentReportAttachment }
     dispatcherInitialLookbackDays = @{ value = $dispatcherLookback }
     dispatcherParallelRuns = @{ value = $dispatcherParallel }
     dispatcherSkipAssigned = @{ value = ($dispatcherSkipAssigned -eq 'true') }
@@ -1244,6 +1256,9 @@ if ($CodeOnly) {
     $runtimeSettings = [ordered]@{ MCP_SERVICE_AUTHOR = 'defender-agentic-soc'; MCP_BUILD_ID = $codeHash
                                    AGENT_FULL_BLOCK = $(if ($agentFullBlock) { 'true' } else { 'false' })
                                    CASE_TASK_WRITE_ENABLED = $(if ($caseTaskWriteEnabled) { 'true' } else { 'false' })
+                                   INCIDENT_COMMENT_MAX_PARTS = [string]$incidentCommentMaxParts
+                                   INCIDENT_MAX_AI_COMMENTS = [string]$incidentMaxAiComments
+                                   INCIDENT_REPORT_ATTACHMENT = $(if ($incidentReportAttachment) { 'true' } else { 'false' })
                                    SENTINEL_WORKSPACE_ID = $sentinelWorkspaceId
                                    SENTINEL_HUNT_FALLBACK_ENABLED = $(if ($sentinelHuntFallbackEnabled) { 'true' } else { 'false' }) }
     $reportingMailboxTarget = $null
@@ -1299,17 +1314,17 @@ if ($tagNow.ContainsKey('INCIDENT_TAG_TRIAGE')) {
     Write-Host 'Removed retired INCIDENT_TAG_TRIAGE setting from the Function App.' -ForegroundColor DarkGray
     $settingsChanged = $true
 }
-# Jobs app settings that change without Bicep (-CodeOnly): Sentinel workspace, ingestion alerts, full block, daily dispatcher limit, scheduled hunter route.
+# Jobs app settings that change without Bicep (-CodeOnly): Sentinel workspace, ingestion alerts, full block, daily dispatcher limit, scheduled hunter route, AI-comment cap.
 $jobsApp = if ($fromFile['DISPATCHER_APP_NAME']) { $fromFile['DISPATCHER_APP_NAME'] } else { $null }
 if ($jobsApp -and $CodeOnly) {   # a full deploy sets them through Bicep
     $jobsNow = @{}
     foreach ($x in @(az functionapp config appsettings list --resource-group $resourceGroup --name $jobsApp `
-            --query "[?name=='SENTINEL_WORKSPACE_ID' || name=='INGESTION_ALERTS_ENABLED' || name=='AGENT_FULL_BLOCK' || name=='DISPATCHER_MAX_RUNS_PER_DAY' || name=='THREAT_HUNTER_AGENT' || name=='MCP_HUNT_CAMPAIGNS'].{n:name,v:value}" --output json --only-show-errors 2>$null | ConvertFrom-Json)) { if ($x) { $jobsNow[$x.n] = [string]$x.v } }
+            --query "[?name=='SENTINEL_WORKSPACE_ID' || name=='INGESTION_ALERTS_ENABLED' || name=='AGENT_FULL_BLOCK' || name=='DISPATCHER_MAX_RUNS_PER_DAY' || name=='THREAT_HUNTER_AGENT' || name=='MCP_HUNT_CAMPAIGNS' || name=='INCIDENT_MAX_AI_COMMENTS'].{n:name,v:value}" --output json --only-show-errors 2>$null | ConvertFrom-Json)) { if ($x) { $jobsNow[$x.n] = [string]$x.v } }
     $alertsValue = $(if ($ingestionAlerts) { 'True' } else { 'False' })
     $agentFullBlockValue = $(if ($agentFullBlock) { 'True' } else { 'False' })
-    if ([string]$jobsNow['SENTINEL_WORKSPACE_ID'] -ne $sentinelWorkspaceId -or [string]$jobsNow['INGESTION_ALERTS_ENABLED'] -ne $alertsValue -or [string]$jobsNow['AGENT_FULL_BLOCK'] -ne $agentFullBlockValue -or [string]$jobsNow['DISPATCHER_MAX_RUNS_PER_DAY'] -ne $dispatcherMaxRunsPerDay -or [string]$jobsNow['THREAT_HUNTER_AGENT'] -ne 'ps-hunting-orchestrator' -or [string]$jobsNow['MCP_HUNT_CAMPAIGNS'] -ne $huntCampaignsJson) {
+    if ([string]$jobsNow['SENTINEL_WORKSPACE_ID'] -ne $sentinelWorkspaceId -or [string]$jobsNow['INGESTION_ALERTS_ENABLED'] -ne $alertsValue -or [string]$jobsNow['AGENT_FULL_BLOCK'] -ne $agentFullBlockValue -or [string]$jobsNow['DISPATCHER_MAX_RUNS_PER_DAY'] -ne $dispatcherMaxRunsPerDay -or [string]$jobsNow['THREAT_HUNTER_AGENT'] -ne 'ps-hunting-orchestrator' -or [string]$jobsNow['MCP_HUNT_CAMPAIGNS'] -ne $huntCampaignsJson -or [string]$jobsNow['INCIDENT_MAX_AI_COMMENTS'] -ne [string]$incidentMaxAiComments) {
         az functionapp config appsettings set --resource-group $resourceGroup --name $jobsApp `
-            --settings "SENTINEL_WORKSPACE_ID=$sentinelWorkspaceId" "INGESTION_ALERTS_ENABLED=$alertsValue" "AGENT_FULL_BLOCK=$agentFullBlockValue" "DISPATCHER_MAX_RUNS_PER_DAY=$dispatcherMaxRunsPerDay" "THREAT_HUNTER_AGENT=ps-hunting-orchestrator" "MCP_HUNT_CAMPAIGNS=$huntCampaignsJson" --output none --only-show-errors
+            --settings "SENTINEL_WORKSPACE_ID=$sentinelWorkspaceId" "INGESTION_ALERTS_ENABLED=$alertsValue" "AGENT_FULL_BLOCK=$agentFullBlockValue" "DISPATCHER_MAX_RUNS_PER_DAY=$dispatcherMaxRunsPerDay" "THREAT_HUNTER_AGENT=ps-hunting-orchestrator" "MCP_HUNT_CAMPAIGNS=$huntCampaignsJson" "INCIDENT_MAX_AI_COMMENTS=$incidentMaxAiComments" --output none --only-show-errors
         if ($LASTEXITCODE -ne 0) { Write-Warning 'Could not set the jobs app settings.' }
         else { Write-Host "Jobs app: Sentinel workspace $(if ($sentinelWorkspaceId) { $sentinelWorkspaceId } else { 'not configured' }), ingestion alerts $alertsValue" -ForegroundColor DarkGray }
     }
