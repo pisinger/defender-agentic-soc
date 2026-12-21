@@ -802,7 +802,7 @@ $projectEndpoint = $outputs.projectEndpoint.value
 $mcpEndpoint = $outputs.mcpEndpoint.value
 $connectionName = $outputs.mcpConnectionName.value
 
-# PostgreSQL: firewall allow-all comes from Bicep (demo). Create the Function's Entra role + schema 'mcp'.
+# PostgreSQL: firewall allows only Azure services (Bicep). Create the Function's Entra role + schema 'mcp' through temporary access.
 $postgresServerName = $outputs.postgresServerName.value
 if (-not $fromFile['POSTGRES_SERVER_NAME']) {
     # A first-time install can inherit orphaned servers from an interrupted earlier region retry.
@@ -816,12 +816,19 @@ if (-not $fromFile['POSTGRES_SERVER_NAME']) {
         }
     } else { Write-Warning 'Could not check for extra PostgreSQL servers after deployment.' }
 }
+. (Join-Path $repoRoot 'infra/postgres/PostgresFirewall.ps1')
+Remove-RetiredPostgresFirewallRule -ResourceGroup $resourceGroup -ServerName $postgresServerName
 . (Join-Path $repoRoot 'infra/postgres/Invoke-EntraRoleSetup.ps1')
-Invoke-EntraRoleSetup -Fqdn $outputs.postgresFqdn.value -AdminName $pgAdminName -FunctionRole $outputs.functionAppName.value `
-    -FunctionObjectId $outputs.functionPrincipalId.value
-# Jobs app: own Entra login, member of the MCP role (SET ROLE), so both apps share one schema owner.
-Invoke-EntraRoleSetup -Fqdn $outputs.postgresFqdn.value -AdminName $pgAdminName -FunctionRole $outputs.dispatcherAppName.value `
-    -FunctionObjectId $outputs.dispatcherPrincipalId.value -MemberOf $outputs.functionAppName.value
+$pgDeployRule = Open-PostgresDeployAccess -ResourceGroup $resourceGroup -ServerName $postgresServerName
+try {
+    Invoke-EntraRoleSetup -Fqdn $outputs.postgresFqdn.value -AdminName $pgAdminName -FunctionRole $outputs.functionAppName.value `
+        -FunctionObjectId $outputs.functionPrincipalId.value
+    # Jobs app: own Entra login, member of the MCP role (SET ROLE), so both apps share one schema owner.
+    Invoke-EntraRoleSetup -Fqdn $outputs.postgresFqdn.value -AdminName $pgAdminName -FunctionRole $outputs.dispatcherAppName.value `
+        -FunctionObjectId $outputs.dispatcherPrincipalId.value -MemberOf $outputs.functionAppName.value
+} finally {
+    Close-PostgresDeployAccess -ResourceGroup $resourceGroup -ServerName $postgresServerName -RuleName $pgDeployRule
+}
 
 # The executing user needs Azure AI User on the project to create the agent.
 $projectId = $outputs.foundryProjectResourceId.value
@@ -901,8 +908,17 @@ if ($targets) {
             }
         }
         . (Join-Path $repoRoot 'infra/postgres/Invoke-EntraRoleSetup.ps1')
-        Invoke-PostgresSchemaMigrations -Fqdn $postgresFqdn -AdminName $pgAdminName `
-            -SchemaOwner $functionAppName -Database 'defender_mcp' -Schema 'mcp'
+        . (Join-Path $repoRoot 'infra/postgres/PostgresFirewall.ps1')
+        $pgServerForMigration = if ($CodeOnly) { $fromFile['POSTGRES_SERVER_NAME'] } else { $postgresServerName }
+        if (-not $pgServerForMigration) { throw 'POSTGRES_SERVER_NAME is missing; schema migration cannot open temporary PostgreSQL access.' }
+        if ($CodeOnly) { Remove-RetiredPostgresFirewallRule -ResourceGroup $resourceGroup -ServerName $pgServerForMigration }
+        $pgDeployRule = Open-PostgresDeployAccess -ResourceGroup $resourceGroup -ServerName $pgServerForMigration
+        try {
+            Invoke-PostgresSchemaMigrations -Fqdn $postgresFqdn -AdminName $pgAdminName `
+                -SchemaOwner $functionAppName -Database 'defender_mcp' -Schema 'mcp'
+        } finally {
+            Close-PostgresDeployAccess -ResourceGroup $resourceGroup -ServerName $pgServerForMigration -RuleName $pgDeployRule
+        }
 
         $zip = Join-Path ([IO.Path]::GetTempPath()) ('defender-func-' + [guid]::NewGuid().ToString('N') + '.zip')
         try {

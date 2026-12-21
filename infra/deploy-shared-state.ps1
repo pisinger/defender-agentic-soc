@@ -5,7 +5,7 @@
 #   - the signed-in operator (or POSTGRES_ENTRA_ADMIN_*) becomes the server's Entra administrator
 #   - the Function's managed identity gets a non-admin role that owns schema 'mcp' in defender_mcp
 #   - the operator is a member of that role, so it can query the Function's tables
-# Network (DEMO): public endpoint, firewall allows all IPv4 (like the Function). Production: private endpoint.
+# Network: public endpoint limited to Azure services; setup connects through a temporary rule. Production: private endpoint.
 #
 # Capacity fallback for a NEW server: regions POSTGRES_LOCATIONS (default swedencentral, norwayeast,
 # germanywestcentral, northeurope, westeurope) x SKUs POSTGRES_SKUS (default Standard_B2s, Standard_B1ms), next candidate on
@@ -124,7 +124,7 @@ if ($existing) { Write-Host "  existing server: $($existing.location) / $($exist
 if ($toDelete) { Write-Host "  -Recreate: existing server $($toDelete.name) ($($toDelete.location) / $($toDelete.sku)) is DELETED first, its data is lost" -ForegroundColor Yellow }
 Write-Host "  candidates: $(($candidates | ForEach-Object { "$($_.Location)/$($_.Sku)" }) -join ', ')" -ForegroundColor DarkGray
 Write-Host "  auth: Microsoft Entra ID only; admin $adminName ($adminType); Function role $functionAppName" -ForegroundColor DarkGray
-Write-Host '  network: public, firewall allow-all (demo)' -ForegroundColor DarkGray
+Write-Host '  network: public, firewall Azure services only (temporary rule for this machine during setup)' -ForegroundColor DarkGray
 if (-not $Yes) {
     $answer = Read-Host 'Continue with this scoped deployment? [y/N]'
     if ($answer -notmatch '^(y|yes)$') { Write-Host 'Aborted; nothing was changed.' -ForegroundColor Yellow; return }
@@ -260,22 +260,22 @@ try {
 }
 if ($ValidateOnly) { return }
 
-# Firewall: allow-all rule comes from Bicep. Migration from earlier versions: remove their per-IP rules.
-$oldRules = az postgres flexible-server firewall-rule list --resource-group $resourceGroup --server-name $postgresServerName `
-    --query "[?starts_with(name, 'function-egress-')].name" --output tsv --only-show-errors
-if ($LASTEXITCODE -ne 0) { throw 'Could not list PostgreSQL firewall rules.' }
-foreach ($oldRule in @($oldRules -split '[\r\n]+' | Where-Object { $_ })) {
-    az postgres flexible-server firewall-rule delete --resource-group $resourceGroup --server-name $postgresServerName `
-        --name $oldRule --yes --output none --only-show-errors
-    if ($LASTEXITCODE -ne 0) { throw "Could not remove firewall rule '$oldRule'." }
-}
+# Firewall: only Azure services (Bicep); remove the retired allow-all and per-IP rules. Role setup below connects
+# from this machine through a temporary rule.
+. (Join-Path $PSScriptRoot 'postgres/PostgresFirewall.ps1')
+Remove-RetiredPostgresFirewallRule -ResourceGroup $resourceGroup -ServerName $postgresServerName
 
 # Database role for the Function's managed identity + schema it owns (needs an Entra SQL session).
 $fqdn = az postgres flexible-server show --resource-group $resourceGroup --name $postgresServerName --query fullyQualifiedDomainName --output tsv --only-show-errors
 if ($LASTEXITCODE -ne 0 -or -not $fqdn) { throw 'Could not read the PostgreSQL FQDN.' }
 . (Join-Path $PSScriptRoot 'postgres/Invoke-EntraRoleSetup.ps1')
-Invoke-EntraRoleSetup -Fqdn $fqdn -AdminName $adminName -FunctionRole $functionAppName `
-    -FunctionObjectId $functionPrincipalId -Database $databaseName -Schema $schemaName
+$pgDeployRule = Open-PostgresDeployAccess -ResourceGroup $resourceGroup -ServerName $postgresServerName
+try {
+    Invoke-EntraRoleSetup -Fqdn $fqdn -AdminName $adminName -FunctionRole $functionAppName `
+        -FunctionObjectId $functionPrincipalId -Database $databaseName -Schema $schemaName
+} finally {
+    Close-PostgresDeployAccess -ResourceGroup $resourceGroup -ServerName $postgresServerName -RuleName $pgDeployRule
+}
 
 # Function settings: host/user only, no secret. Migration from the password era: remove the old
 # Key Vault connection string reference (no-op on a fresh deployment).

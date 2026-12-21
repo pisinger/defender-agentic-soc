@@ -51,12 +51,13 @@ resource entraAdmin 'Microsoft.DBforPostgreSQL/flexibleServers/administrators@20
   }
 }
 
-// DEMO: public endpoint open to all IPv4 addresses (like the Function endpoint); Entra-only auth is the gate.
-// Production: private endpoint + publicNetworkAccess 'Disabled', and drop this rule.
-resource allowAll 'Microsoft.DBforPostgreSQL/flexibleServers/firewallRules@2024-08-01' = {
+// Public endpoint limited to Azure services (the Function apps); Entra-only auth is the gate. No operator address stays
+// on the server: deploy steps that connect from the operator's machine open a temporary rule (PostgresFirewall.ps1).
+// 'Azure services' includes other customers' Azure addresses. Production: private endpoint + publicNetworkAccess 'Disabled'.
+resource allowAzureServices 'Microsoft.DBforPostgreSQL/flexibleServers/firewallRules@2024-08-01' = {
   parent: postgres
-  name: 'allow-all-demo'
-  properties: { startIpAddress: '0.0.0.0', endIpAddress: '255.255.255.255' }
+  name: 'AllowAllAzureServicesAndResourcesWithinAzureIps'
+  properties: { startIpAddress: '0.0.0.0', endIpAddress: '0.0.0.0' }
   dependsOn: [ entraAdmin ]
 }
 
