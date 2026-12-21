@@ -69,6 +69,13 @@ POLICIES = {
 # Comments written by the triage automation itself never count as a change. Spoofing the prefix only hides a
 # comment from change detection (no rerun trigger); it never makes a comment trusted.
 TRIAGE_COMMENT_PREFIXES = ("ai triage",)
+# Agent comments name their agent in one of two layouts: the earlier header "AI triage (<agent> v<version>) · ..."
+# or the current footer "AI triage · <agent> v<version> · ..." (the header now carries only verdict and confidence).
+_TRIAGE_HEADER = re.compile(r"^ai triage \(([a-z0-9][a-z0-9._-]{0,80}) v", re.I)
+# The footer is the comment's last element and ends with "verify before acting" (plus an optional note). Only that
+# final footer counts: the same words quoted in agent text or in an analyst's reply further up are ignored.
+_TRIAGE_FOOTER = re.compile(r"ai triage · ([^\s·]{1,80}) v[^\s·]{1,40} · (?:(?!ai triage · ).)*?verify before acting"
+                            r"(?: · (?:\d+ more points?[a-z ]{0,40}|shortened to fit;[a-z ]{0,60}))?\s*$", re.I | re.S)
 
 _NAME = re.compile(r"[^a-z0-9._-]+")
 _HARNESS_SCENARIOS = {
@@ -135,8 +142,18 @@ def comment_plain(text):
     return html.unescape(_TAGS.sub(" ", str(text or ""))).strip()
 
 
+def triage_comment_agent(text):
+    """Agent name (lower case) of an AI triage comment in plain text; '' for an AI comment that names no agent (for
+    example the Logic App's), None for any other comment."""
+    text = str(text or "").strip()
+    m = _TRIAGE_HEADER.match(text) or _TRIAGE_FOOTER.search(text)
+    if m:
+        return m.group(1).lower()
+    return "" if text.lower().startswith(TRIAGE_COMMENT_PREFIXES) else None
+
+
 def is_triage_comment(comment):
-    text = comment_plain((comment or {}).get("comment")).lower()
+    text = comment_plain((comment or {}).get("comment"))
     author = str((comment or {}).get("createdByDisplayName") or "").strip().lower()
     authors = {a.strip().lower() for a in os.getenv("TRIAGE_COMMENT_AUTHORS", "").split(",") if a.strip()}
-    return text.startswith(TRIAGE_COMMENT_PREFIXES) or (author and author in authors)
+    return triage_comment_agent(text) is not None or bool(author and author in authors)

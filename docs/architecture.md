@@ -50,7 +50,7 @@ The [write gates](write-gates.svg) diagram lists every path that can change Defe
 
 ![Every write path and its server-side gates](write-gates.svg)
 
-Investigation tools are read-only. Guarded MCP tools allow incident comments, add-only tags, escalation, optional analyst tasks and bounded hunt alerts. They do not execute containment actions. The optional Logic App has a separate approval gate for write-back.
+Investigation tools are read-only. Guarded MCP tools allow incident comments, add-only tags, escalation, optional analyst tasks, a run-report attachment on the incident case and bounded hunt alerts. They do not execute containment actions. The optional Logic App has a separate approval gate for write-back.
 
 The sample uses public endpoints and a shared Functions key for MCP access. It does not configure private networking or Entra Easy Auth. PostgreSQL authentication is Entra-only. Production deployments need an environment-appropriate network and identity design. See [production authentication](tools-and-agents.md#production-entra-id-authentication).
 

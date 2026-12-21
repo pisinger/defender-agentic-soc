@@ -5429,7 +5429,7 @@ async def _comment_present(incident_id, run):
         return True                                     # merged: the write belongs to the target incident
     changed_since_comment = await _incident_changed_since_completed(incident_id, run)
     since = datetime.now(timezone.utc) - timedelta(hours=24)
-    own = f"{INCIDENT_COMMENT_PREFIX} ({run.get('agent_name') or run['scenario']} "
+    own = _own_agent(run)
     ai = 0
     for c in incident.get("comments") or []:
         try:
@@ -5437,11 +5437,12 @@ async def _comment_present(incident_id, run):
         except ValueError:
             continue
         text = _comment_text(c)
-        if created >= since and text.startswith(own):
+        writer = scenarios.triage_comment_agent(text)
+        if created >= since and writer == own:
             trace = run.get("otel_trace_id")
             if (trace and f"trace {trace}" in text) or not changed_since_comment:
                 return True
-        if created >= since and text.startswith(INCIDENT_COMMENT_PREFIX) and not _is_continuation(text):
+        if created >= since and writer is not None and not _is_continuation(text):
             ai += 1
     return ai >= INCIDENT_MAX_AI_COMMENTS
 
@@ -5899,8 +5900,10 @@ async def save_agent_run_artifact(args):
         await _release_hunt_campaign_lease(run)
         return {"archived": False, "status": "failed", "gap": "Markdown archive write failed; PostgreSQL run and memory remain available", **memory}
     logging.info("Agent run archived agent=%s trace=%s bytes=%d", run.get("agent_name"), run.get("otel_trace_id"), len(content.encode("utf-8")))
+    case_report = await _attach_case_report(run, service, os.getenv("AGENT_RUNS_CONTAINER", "agent-runs"), path, content)
     await _release_hunt_campaign_lease(run)
-    return {"archived": True, "status": "saved", "path": path, "bytes": len(content.encode("utf-8")), **memory}
+    return {"archived": True, "status": "saved", "path": path, "bytes": len(content.encode("utf-8")),
+            **({"case_report": case_report} if case_report else {}), **memory}
 
 
 def _artifact_investigation_result(investigation):
@@ -6710,8 +6713,10 @@ async def get_hunt_history(args):
 #   INCIDENT_WRITES_PER_HOUR per agent; content rules; comments may use a rejection-only fallback, while ambiguous writes
 #   are never retried; every write logged.
 INCIDENT_COMMENT_PREFIX = "AI triage"
-INCIDENT_COMMENT_MAX_CHARS = 990 # conservative UTF-16 cap for each rendered comment part
-INCIDENT_COMMENT_MAX_PARTS = 5   # maximum category parts in the default rendering and rejection fallback
+INCIDENT_COMMENT_MAX_CHARS = 990 # conservative UTF-16 cap for each rendered comment (Graph incidentCase comment limit: 1,000)
+# 1 (default): one comment per run, filled by priority within the cap; points that do not fit are counted in the comment
+# and stay unseen in the comment state, so a later update carries them. >1: legacy rendering, split by category into parts.
+INCIDENT_COMMENT_MAX_PARTS = max(1, min(5, int(os.environ.get("INCIDENT_COMMENT_MAX_PARTS", "1"))))
 INCIDENT_MAX_AI_COMMENTS = int(os.environ.get("INCIDENT_MAX_AI_COMMENTS", "5"))
 INCIDENT_WRITES_PER_HOUR = int(os.environ.get("INCIDENT_WRITES_PER_HOUR", "20"))
 INCIDENT_MAX_PER_RUN = 3
@@ -7083,12 +7088,14 @@ def _comment_list(value, name, max_items, max_len):
     return [_comment_field(v, f"{name} item", 3, max_len) for v in value]
 
 
-def render_incident_comment(args, run, now=None, specialists=None, fmt=None, mode="full", included=None, split=False):
+def render_incident_comment(args, run, now=None, specialists=None, fmt=None, mode="full", included=None, split=False,
+                            report=False):
     """Build the comment from structured fields. Returns (comment parts, plain_length). specialists: agents that ran in
     this Foundry trace, taken from the run memory by the caller; the agent's own list is only a fallback and never
     refused. mode: full (first comment), update (delta after a re-investigation) or note (re-assessed, nothing new).
     included: optional dict that receives the content blocks per rendered part (after shortening), so the caller can
-    record exactly what reached the analyst. split=True packs the normal comment into bounded parts."""
+    record exactly what reached the analyst. split=True packs the normal comment into bounded parts. report=True: the
+    full report is attached to the incident case at the run's final save, so the footer points there."""
     summary = args.get("summary") if args.get("summary") is not None else args.get("comment")
     summary = _comment_field(summary, "summary", 20, 600)
     verdict = str(args.get("verdict") or "").strip().lower() or None
@@ -7108,14 +7115,14 @@ def render_incident_comment(args, run, now=None, specialists=None, fmt=None, mod
     agent = run.get("agent_name") or run["scenario"]
     version = run.get("agent_version") or "?"
     trace = run.get("otel_trace_id") or "-"
-    stamp = (now or datetime.now(timezone.utc)).strftime("%Y-%m-%d %H:%M UTC")
-    header = f"{INCIDENT_COMMENT_PREFIX} ({agent} v{version})"
     badge = VERDICT_BADGE.get(verdict, "")
     conf = _confidence_display(confidence)
-    footer = ["AI-generated", f"{agent} v{version}"]
+    # The agent is named once, in the footer ("AI triage · <agent> v<version>"); the header carries only verdict and
+    # confidence. scenarios.triage_comment_agent reads both this and the earlier header layout.
+    footer = [INCIDENT_COMMENT_PREFIX, f"{agent} v{version}"]
     if specialists:
         footer.append("specialists: " + ", ".join(specialists))      # real Foundry agent names (+ version), never shortened
-    footer += [f"trace {trace}", stamp, "verify before acting"]
+    footer += [f"trace {trace}", "verify before acting"]     # no time: Defender shows each comment's creation time
     text_mode = (fmt or os.getenv("INCIDENT_COMMENT_FORMAT", "html")).strip().lower() == "text"
     if text_mode:
         badge = badge.split(" ", 1)[-1] if badge else ""      # plain text: no emoji
@@ -7124,12 +7131,16 @@ def render_incident_comment(args, run, now=None, specialists=None, fmt=None, mod
               "exp": "Cloud exposure (resource group posture)"}
     marks = {"ev": "• ", "gap": "• ", "step": "→ ", "act": "⚑ ", "exp": "• "}
 
-    def render(blocks, i, n, shortened=False):
-        """One comment: header (+ part i/n), the given content blocks grouped by section, footer. Every part carries
-        header and footer, so each comment on its own says which agent wrote it."""
-        head = [header] + ([badge] if badge else []) + ([conf] if conf else []) + (["update"] if mode in ("update", "note") else []) \
+    def render(blocks, i, n, shortened=False, foot=None, note=None):
+        """One comment: header (verdict, confidence, part i/n), the given content blocks grouped by section, footer.
+        Every part carries the footer, so each comment on its own says which agent wrote it."""
+        foot = footer if foot is None else foot
+        head = ([badge] if badge else []) + ([conf] if conf else []) + (["update"] if mode in ("update", "note") else []) \
             + ([f"part {i}/{n}"] if n > 1 else [])
-        note = " · shortened to fit; full report in the agent run" if shortened else ""
+        head = head or ["assessment"]
+        if note is None:
+            note = (" · shortened to fit; full report on the case" if report else
+                    " · shortened to fit; full report in the agent run") if shortened else ""
         groups = []
         for kind, text in blocks:
             if groups and groups[-1][0] == kind and kind != "sum":
@@ -7140,14 +7151,15 @@ def render_incident_comment(args, run, now=None, specialists=None, fmt=None, mod
             lines = [" · ".join(head)]
             for kind, items in groups:
                 lines += [""] + (items if kind == "sum" else [titles[kind] + ":"] + [marks[kind] + t for t in items])
-            lines += ["", "— " + " · ".join(footer) + note]
+            lines += ["", "— " + " · ".join(foot) + note]
             return "\n".join(lines)
-        e = html.escape
-        out = ["<p><b>" + e(head[0]) + "</b>" + "".join(f" · <b>{e(h)}</b>" if h == badge else f" · {e(h)}" for h in head[1:]) + "</p>"]
+        def e(value):
+            return html.escape(value, quote=False)     # text nodes only: quotes need no escaping and cost 6 characters each
+        out = ["<p>" + " · ".join(f"<b>{e(h)}</b>" if h == badge else e(h) for h in head) + "</p>"]
         for kind, items in groups:
             out.append(f"<p>{e(items[0])}</p>" if kind == "sum" else
                        f"<p><b>{e(titles[kind])}</b></p><ul>" + "".join(f"<li>{e(t)}</li>" for t in items) + "</ul>")
-        out.append("<hr><p><i>🤖 " + " · ".join(e(f) for f in footer) + e(note) + "</i></p>")
+        out.append("<hr><p><i>🤖 " + " · ".join(e(f) for f in foot) + e(note) + "</i></p>")
         return "".join(out)
 
     def size(text):
@@ -7179,6 +7191,66 @@ def render_incident_comment(args, run, now=None, specialists=None, fmt=None, mod
         packed.extend(parts)
         return [render(p, i + 1, n, shortened) for i, p in enumerate(parts)]
 
+    order = {"sum": 0, "ev": 1, "act": 2, "step": 3, "gap": 4, "exp": 5}
+
+    def _single(st):
+        """One comment within the cap. The summary always goes in; the other points are added by priority (first
+        response action, evidence and next step before the rest; cloud exposure last), each in full or shortened, and
+        skipped when even the short form does not fit. The footer counts what was left out. Header and footer appear
+        once, and the specialist list only when room is left."""
+        titles.update(gap="Gaps", step="Next steps", act="Suggested actions", exp="Cloud exposure")
+        lean = [INCIDENT_COMMENT_PREFIX, f"{agent} v{version}", f"trace {trace}", "verify before acting"]
+        full = lean[:2] + (["specialists: " + ", ".join(specialists)] if specialists else []) + lean[2:]
+        lists = {"ev": st["evidence"], "act": st["actions"], "step": st["steps"], "gap": st["gaps"], "exp": st["exposure"]}
+        total = sum(len(v) for v in lists.values())
+
+        def strip(chosen):
+            return [(k, t) for k, t, _ in sorted(chosen, key=lambda b: (order[b[0]], b[2]))]
+
+        def show(chosen, foot, note=""):
+            return render(strip(chosen), 1, 1, foot=foot, note=note)
+
+        everything = [("sum", st["summary"], 0)] + [(k, t, i) for k, v in lists.items() for i, t in enumerate(v)]
+        for foot in (full, lean):
+            text = render(strip(everything), 1, 1, foot=foot)
+            if size(text) <= INCIDENT_COMMENT_MAX_CHARS:
+                if included is not None:
+                    included["parts"] = [strip(everything)]
+                plain = len(scenarios.comment_plain(text)) if not text_mode else len(text)
+                return [text], plain
+        where = "in the case report" if report else "omitted to fit"
+        reserve = f" · {total} more points {where}"                   # worst case, replaced by the real count below
+        summary_text = st["summary"]
+        for limit in (300, 250, 140):
+            summary_text = cut(st["summary"], limit)
+            if size(render([("sum", summary_text)], 1, 1, foot=lean, note=reserve)) <= INCIDENT_COMMENT_MAX_CHARS:
+                break
+        else:
+            raise ValueError("comment does not fit into one incident comment; shorten the summary")
+        chosen = [("sum", summary_text, 0)]
+        rank = [("act", 0), ("ev", 0), ("step", 0), ("ev", 1), ("gap", 0), ("act", 1), ("ev", 2), ("step", 1), ("exp", 0)]
+        rank += [(k, i) for k in ("act", "ev", "gap", "step", "exp") for i in range(len(lists[k])) if (k, i) not in rank]
+        for kind, i in rank:
+            if i >= len(lists[kind]):
+                continue
+            for candidate in (lists[kind][i], cut(lists[kind][i], 140), cut(lists[kind][i], 90)):
+                trial = chosen + [(kind, candidate, i)]
+                if size(show(trial, lean, reserve)) <= INCIDENT_COMMENT_MAX_CHARS:
+                    chosen = trial
+                    break
+        omitted = total - (len(chosen) - 1)
+        note = f" · {omitted} more point{'s' if omitted != 1 else ''} {where}" if omitted else ""
+        text = show(chosen, full, note)
+        if size(text) > INCIDENT_COMMENT_MAX_CHARS:
+            text = show(chosen, lean, note)
+        if included is not None:
+            # Record the original wording of every written point, not its shortened form: a point cut to 90 characters
+            # no longer matches its full text in _same_point, so the next update would repeat it as new.
+            included["parts"] = [[(k, t if k == "sum" else lists[k][i])
+                                  for k, t, i in sorted(chosen, key=lambda b: (order[b[0]], b[2]))]]
+        plain = len(scenarios.comment_plain(text)) if not text_mode else len(text)
+        return [text], plain
+
     # Default: split/shorten locally to the conservative per-part cap before any Graph POST.
     packed = []
     state = {"summary": summary, "evidence": list(evidence), "gaps": list(gaps), "steps": list(steps),
@@ -7193,6 +7265,8 @@ def render_incident_comment(args, run, now=None, specialists=None, fmt=None, mod
         if included is not None:
             included['parts'] = [list(blocks)]
         return parts, plain
+    if INCIDENT_COMMENT_MAX_PARTS == 1:
+        return _single(state)
     reducers = [
         lambda st: st.update(evidence=[cut(i, 160) for i in st["evidence"]], gaps=[cut(i, 120) for i in st["gaps"]],
                              steps=[cut(i, 120) for i in st["steps"]], summary=cut(st["summary"], 400),
@@ -7226,7 +7300,136 @@ def render_incident_comment(args, run, now=None, specialists=None, fmt=None, mod
     return parts, plain
 
 
+INCIDENT_REPORT_MAX_BYTES = 1024 * 1024 - 1024   # one upload chunk (Graph allows up to 1 MB per chunk)
+
+
+CASE_REPORT_TTL_SECONDS = 2 * 3600                # the final save follows the comment within the same run
+CASE_REPORT_SPECIALISTS = 8
+
+
+def _case_report_key(run):
+    return f"case-report:{_memory_scope()}:{run.get('otel_trace_id') or '-'}"
+
+
+async def _plan_case_report(incident_id, run):
+    """Mark this run for a case report: its final save_agent_run_artifact call attaches the full report."""
+    try:
+        await asyncio.to_thread(shared_state.cache_put, _case_report_key(run), {"incident_id": incident_id}, CASE_REPORT_TTL_SECONDS)
+    except Exception:
+        logging.warning("Incident report: could not mark run for a case report incident=%s", incident_id)
+
+
+def _combined_case_report(own, specialists, limit):
+    """The orchestrator's report, then each specialist report of the same run, within the upload size."""
+    parts, used = [own], len(own.encode("utf-8"))
+    for name, text in specialists:
+        section = f"\n\n---\n\n# Specialist report: {name}\n\n{text}"
+        size = len(section.encode("utf-8"))
+        if used + size > limit:
+            parts.append(f"\n\n---\n\nSpecialist report {name} and any later ones left out to fit the attachment size; "
+                         "they remain in the agent run archive.\n")
+            break
+        parts.append(section)
+        used += size
+    return "".join(parts)
+
+
+async def _attach_case_report(run, blob_service, container, own_path, own_content):
+    """Attach the full report to the incident case when this run wrote a comment. Never raises."""
+    if _a2a_specialist(run) or not _report_attachment_enabled(run) or not shared_state.enabled():
+        return None
+    key = _case_report_key(run)
+    try:
+        planned = await asyncio.to_thread(shared_state.cache_get, key)
+        payload = (planned or {}).get("payload") or {}
+        if not payload.get("incident_id") or payload.get("done"):
+            return None                                 # no comment in this run, or already attached
+        incident_id = str(payload["incident_id"])
+        # Marked done before the upload: a repeated save never attaches a second report.
+        await asyncio.to_thread(shared_state.cache_put, key, {"incident_id": incident_id, "done": True}, CASE_REPORT_TTL_SECONDS)
+    except Exception:
+        return {"attached": False, "reason": "run state unavailable"}
+
+    def specialist_reports():
+        folder = own_path.rsplit("/", 1)[0] + "/subAgents/"
+        client = blob_service.get_container_client(container)
+        found = []
+        for item in client.list_blobs(name_starts_with=folder):
+            if len(found) >= CASE_REPORT_SPECIALISTS:
+                break
+            name = item.name.rsplit("/", 1)[-1].rsplit("-", 2)[0] or "specialist"
+            found.append((name, client.download_blob(item.name).readall().decode("utf-8", "replace")))
+        return found
+
+    try:
+        specialists = await asyncio.to_thread(specialist_reports)
+    except Exception as exc:
+        logging.warning("Incident report: specialist reports unavailable trace=%s error_type=%s", run.get("otel_trace_id"), type(exc).__name__)
+        specialists = []
+    report = _combined_case_report(own_content, specialists, INCIDENT_REPORT_MAX_BYTES)
+    result = await _attach_incident_report(incident_id, run, report)
+    result["specialist_reports"] = len(specialists)
+    return result
+
+
+def _report_attachment_enabled(run):
+    """The full report goes to the incident case only with case writes enabled (CASE_TASK_WRITE_ENABLED, the same
+    orchestrator-only case permission as case tasks) and INCIDENT_REPORT_ATTACHMENT not set to false."""
+    return (os.getenv("INCIDENT_REPORT_ATTACHMENT", "true").strip().lower() != "false"
+            and os.getenv("CASE_TASK_WRITE_ENABLED", "false").strip().lower() == "true"
+            and scenarios.policy(run["scenario"]).get("case_task_write") == "orchestrator")
+
+
+async def _attach_incident_report(incident_id, run, report):
+    """Upload the report to the incident's Defender case: create the attachment, then send its content in one chunk.
+    Never retried (a repeated create would add a second attachment). Returns a result dict; never raises, because the
+    comment must still be written when the case or the upload is unavailable."""
+    try:
+        data = report.encode("utf-8")
+        if len(data) > INCIDENT_REPORT_MAX_BYTES:
+            return {"attached": False, "reason": "report too large"}
+        case = await _case_for_incident(incident_id)
+        case_id = str(case.get("id") or "")
+        if not case_id:
+            return {"attached": False, "reason": "no case ID"}
+        trace = str(run.get("otel_trace_id") or "-")
+        name = (f"AI triage report {run.get('agent_name') or run['scenario']} v{run.get('agent_version') or '?'} "
+                f"{datetime.now(timezone.utc).strftime('%Y-%m-%d %H%M')} {trace[:8]}")
+        base = f"/security/caseManagement/cases/{quote(case_id, safe='')}/attachments"
+        created = await _case_graph_request("POST", base, body={
+            "@odata.type": "#microsoft.graph.security.caseManagement.attachment", "displayName": name,
+            "description": f"Full AI triage report for incident {incident_id} (trace {trace}).",
+            "fileSize": len(data), "fileExtension": "md"})
+        attachment_id = str(created.get("id") or "")
+        if not attachment_id:
+            return {"attached": False, "case_id": case_id, "reason": "no attachment ID"}
+        token = await _token("https://graph.microsoft.com/.default")
+        async with httpx.AsyncClient(timeout=60) as client:
+            response = await client.put(GRAPH_BETA + f"{base}/{quote(attachment_id, safe='')}/content", content=data,
+                                        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/octet-stream",
+                                                 "Content-Range": f"bytes 0-{len(data) - 1}/{len(data)}"})
+        if response.status_code >= 400:
+            logging.warning("Incident report: upload to case %s returned HTTP %s", case_id, response.status_code)
+            return {"attached": False, "case_id": case_id, "reason": f"Graph HTTP {response.status_code} on upload"}
+        logging.warning("Incident report: attached to case=%s incident=%s bytes=%d trace=%s", case_id, incident_id, len(data), trace)
+        return {"attached": True, "case_id": case_id, "attachment_id": attachment_id, "name": name, "bytes": len(data)}
+    except httpx.HTTPStatusError as exc:
+        return {"attached": False, "reason": f"Graph HTTP {exc.response.status_code}"}
+    except httpx.TimeoutException:
+        return {"attached": False, "reason": "Graph timeout; the attachment may exist without content"}
+    except ValueError as exc:                           # local validation or case lookup messages, never upstream bodies
+        return {"attached": False, "reason": str(exc)[:200]}
+    except Exception:
+        logging.warning("Incident report: attachment failed for incident %s", incident_id, exc_info=True)
+        return {"attached": False, "reason": "attachment failed"}
+
+
 _PART = re.compile(r"·\s*part\s+(\d+)/(\d+)")
+
+
+def _own_agent(run):
+    """This run's agent name as scenarios.triage_comment_agent returns it from a comment."""
+    return str(run.get("agent_name") or run["scenario"]).lower()
 
 
 def _is_continuation(text):
@@ -7354,9 +7557,7 @@ async def add_incident_comment(args):
         except Exception:
             logging.warning("Incident write: comment state unavailable for incident %s; writing a full comment", incident_id)
     args, mode, cumulative, changes = plan_incident_comment(args, known, changed_since_comment)
-    included = {}
-    parts, plain_len = render_incident_comment(args, run, specialists=specialists, mode=mode, included=included, split=True)
-    marker = f"{INCIDENT_COMMENT_PREFIX} ({run.get('agent_name') or run['scenario']} v{run.get('agent_version') or '?'})"
+    marker = f"{INCIDENT_COMMENT_PREFIX} · {run.get('agent_name') or run['scenario']} v{run.get('agent_version') or '?'}"
     since = datetime.now(timezone.utc) - timedelta(hours=24)
     recent = []
     for c in incident.get("comments") or []:
@@ -7365,12 +7566,12 @@ async def add_incident_comment(args):
         except ValueError:
             continue
         text = _comment_text(c)
-        if created >= since and text.startswith(INCIDENT_COMMENT_PREFIX) and not _is_continuation(text):
+        if created >= since and scenarios.triage_comment_agent(text) is not None and not _is_continuation(text):
             recent.append(c)                            # parts 2..n of a split comment count as one comment
     if len(recent) >= INCIDENT_MAX_AI_COMMENTS:
         raise ValueError(f"Incident {incident_id} already has {len(recent)} AI comments in the last 24 hours (limit {INCIDENT_MAX_AI_COMMENTS}); not adding another.")
-    own = f"{INCIDENT_COMMENT_PREFIX} ({run.get('agent_name') or run['scenario']} "
-    if any(_comment_text(c).startswith(own) for c in recent) and not changed_since_comment:
+    own = _own_agent(run)
+    if any(scenarios.triage_comment_agent(_comment_text(c)) == own for c in recent) and not changed_since_comment:
         return {"added": False, "duplicate": True, "incident_id": incident_id,
                 "note": "This agent already commented on this incident in the last 24 hours; not added again."}
     # This lease serializes overlapping writes only. The comment-history check above handles completed comments;
@@ -7378,6 +7579,12 @@ async def add_incident_comment(args):
     lease_key, owner = f"incident-comment:{_memory_scope()}:{incident_id}:{run['scenario']}:writer-v2", run["trace_id"]
     if not await asyncio.to_thread(shared_state.try_lease, lease_key, owner, 300):
         return {"added": False, "duplicate": True, "incident_id": incident_id, "note": "Another run of this agent is commenting on this incident; not added."}
+    # The full report (the orchestrator's own Markdown report plus the specialist reports of this run) is attached to
+    # the incident case by the final save_agent_run_artifact call, after this comment. A "note" (nothing new) gets none.
+    report_planned = mode != "note" and _report_attachment_enabled(run)
+    included = {}
+    parts, plain_len = render_incident_comment(args, run, specialists=specialists, mode=mode, included=included, split=True,
+                                               report=report_planned)
     path = "/security/incidents/" + quote(incident_id, safe="") + "/comments"
     written = 0
     fallback_used = False
@@ -7393,7 +7600,7 @@ async def add_incident_comment(args):
                 raise
             fallback_used = True
             parts, plain_len = render_incident_comment(args, run, specialists=specialists, fmt="text", mode=mode,
-                                                       included=included, split=True)
+                                                       included=included, split=True, report=report_planned)
             _note_upstream_retry()
             logging.warning("Incident write: first rendered part rejected (HTTP %s) for incident %s; falling back to %d plain-text part(s)",
                             exc.response.status_code, incident_id, len(parts))
@@ -7421,9 +7628,11 @@ async def add_incident_comment(args):
     logging.warning("Incident write: comment incident=%s agent=%s v%s trace=%s parts=%d chars=%d mode=%s", incident_id, run.get("agent_name"),
                     run.get("agent_version"), run.get("otel_trace_id"), len(parts), plain_len, mode)
     await _save_comment_state(incident_id, run, _written_state(cumulative, known, included, len(parts)))
+    if report_planned:
+        await _plan_case_report(incident_id, run)
     mode_note = {"full": "", "update": " Delta comment: only points not in this agent's earlier comment were written (" + "; ".join(changes) + ").",
                  "note": " Nothing material changed since this agent's earlier comment: a short 're-assessed, no new findings' note was written instead."}[mode]
-    write_note = "Header (agent, version) and footer (trace, time) were added by the server"
+    write_note = "Header (verdict, confidence) and footer (agent, version, trace) were added by the server"
     if fallback_used:
         write_note += "; plain-text fallback used after Graph rejected the first rendered part."
     elif len(parts) > 1:
@@ -7431,6 +7640,7 @@ async def add_incident_comment(args):
     else:
         write_note += "."
     return {"added": True, "incident_id": incident_id, "comment_header": marker, "parts": len(parts), "chars": plain_len, "mode": mode,
+            "case_report": "attached at the final save_agent_run_artifact call" if report_planned else "not planned",
             "note": write_note + mode_note}
 
 
@@ -7515,7 +7725,7 @@ async def update_incident(args):
     if str(incident.get("classification") or "unknown") not in ("unknown", "", "None") or str(incident.get("status", "")).lower() == "resolved":
         raise ValueError(f"Incident {incident_id} is already classified ({incident.get('classification')}) or resolved; an agent does not change it. Add a comment instead.")
     # Comment first: the analyst must see the agent's reasoning on the incident before anything changes.
-    own = f"{INCIDENT_COMMENT_PREFIX} ({run.get('agent_name') or run['scenario']} "
+    own = _own_agent(run)
     since = datetime.now(timezone.utc) - timedelta(hours=24)
     has_comment = False
     for c in incident.get("comments") or []:
@@ -7523,7 +7733,7 @@ async def update_incident(args):
             created = datetime.fromisoformat(str(c.get("createdDateTime", "")).replace("Z", "+00:00"))
         except ValueError:
             continue
-        if created >= since and _comment_text(c).startswith(own):
+        if created >= since and scenarios.triage_comment_agent(_comment_text(c)) == own:
             has_comment = True
     if not has_comment:
         raise ValueError("Add your incident comment (add_incident_comment) first; an update is only accepted after the agent's reasoning is on the incident")
@@ -7841,7 +8051,7 @@ TOOLS = [
   ,{"name":"entity_work","description":"Server-side work list so every entity of an incident gets a depth assessment across A2A turns and follow-up runs. Orchestrator: action assign (specialist agent name, entities ordered by risk, fresh true for a new run or false to continue a follow-up run) and action status (counts, open entities and per-entity results of all specialists). Specialist: action next (the next batch of its own open entities, highest risk first) and action complete (one result per finished entity: done with a verdict, or not_assessable, plus a short summary with sources). Open entries keep the specialist's continuation going and keep the orchestrator's run incomplete for a follow-up run.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["assign","next","complete","status"]},"incident_id":{"type":"string","description":"Defender incident ID; Sentinel references are translated"},"id_type":{"type":"string","enum":["defender","sentinel"]},"specialist":{"type":"string","description":"assign only: specialist agent name, for example ps-device-investigation"},"entities":{"type":"array","maxItems":50,"items":{"type":"object","properties":{"entity":{"type":"string","description":"kind:identifier; kinds user, device, agent, app, resource, container"},"priority":{"type":"integer","minimum":1,"maximum":100,"description":"1 = highest risk; defaults to list order"}},"required":["entity"]},"description":"assign only: up to 50 entities"},"fresh":{"type":"boolean","description":"assign only: true (default) reopens the list; false keeps earlier results (follow-up run)"},"batch_size":{"type":"integer","minimum":1,"maximum":10,"description":"next only; default 5"},"results":{"type":"array","maxItems":20,"items":{"type":"object","properties":{"entity":{"type":"string"},"status":{"type":"string","enum":["done","not_assessable"]},"verdict":{"type":"string","enum":["malicious","suspicious","benign","inconclusive"]},"summary":{"type":"string","maxLength":300}},"required":["entity","summary"]},"description":"complete only"}},"required":["action","incident_id"]}}
   ,{"name":"get_incident_device_posture","description":"Read-only: security posture of every device in a Defender incident (up to 50, one device_posture query): per device rating, score, tamper and real-time protection, AV mode, onboarding, sensor health, failed high-impact controls and top gaps, plus every missing Attack Surface Reduction rule grouped by rule with the affected devices (stable IDs scid-25xx). Devices without posture data are listed as unknown, not healthy. Use it instead of sampling a few devices for posture; it does not replace behavioral device investigation.","inputSchema":{"type":"object","properties":{"incident_id":{"type":"string","description":"Defender incident ID; Sentinel references are translated"},"id_type":{"type":"string","enum":["defender","sentinel"]}},"required":["incident_id"]}}
   ,{"name":"add_incident_case_tasks","description":"WRITE: create analyst tasks in the Defender incident case from the orchestrator's merged recommended_actions. Supports only the fixed response action catalog; creates one new task per action with category uncategorized, triage, investigate, contain, remediate, or prevent (omitted category defaults to investigate) and maps recommendation priority to Graph task priority. It checks existing task titles to suppress duplicates. Tasks are recommendations only: this never isolates devices, disables users, or executes any response. Orchestrator-only; requires CASE_TASK_WRITE_ENABLED=true and scenario policy case_task_write=orchestrator. Maximum 10 actions per call and 20 batches per agent per hour. Microsoft Graph case-management API is beta and may change; writes are not retried after ambiguous errors. Supports remediate_device_posture with device target, prevent category, recommendation_id, recommendation and optional controls; one task per target and recommendation_id; target devices:incident with a devices list groups several devices (for example all missing ASR rules of the incident's devices in one task); at most 3 posture actions per call. Targets are preserved up to 1000 characters.","inputSchema":{"type":"object","properties":{"incident_id":{"type":"string","description":"Defender incident ID; Sentinel references are translated"},"id_type":{"type":"string","enum":["defender","sentinel"]},"recommended_actions":{"type":"array","items":{"type":"object","properties":{"action":{"type":"string"},"target":{"type":"string"},"priority":{"type":"string","enum":["immediate","high","medium","low"]},"reason":{"type":"string"},"source":{"type":"string"},"category":{"type":"string","enum":["uncategorized","triage","investigate","contain","remediate","prevent"],"description":"Functional task category; optional for older clients, defaults to investigate"},"recommendation_id":{"type":"string","maxLength":128,"description":"Required for remediate_device_posture only: stable source control ID (ASR GUID preferred), or normalized control-name slug. Distinguishes controls on the same device."},"recommendation":{"type":"string","maxLength":200,"description":"Required for remediate_device_posture only: source-backed control display name."},"devices":{"type":"array","maxItems":50,"items":{"type":"string"},"description":"Required when target is devices:incident (remediate_device_posture only): affected device host names, listed in the task"},"controls":{"type":"array","maxItems":20,"items":{"type":"object","properties":{"name":{"type":"string","maxLength":200},"id":{"type":"string","maxLength":128,"description":"Stable control ID such as the ASR rule GUID"}},"required":["name"]},"description":"Optional for remediate_device_posture: the individual controls of one grouped recommendation, for example every missing ASR rule of the device (recommendation_id asr-rules); listed in the task description"}},"required":["action","target"]},"description":"1-10 normalized recommendation objects with action, target, priority, reason, source, and optional category; from the orchestrator merged JSON proposal"}},"required":["incident_id","recommended_actions"]}}
-  ,{"name":"add_incident_comment","description":"WRITE (non-disruptive): add one formatted comment to a Defender incident with this agent's verdict and recommendation. Send content fields; the server builds the layout (header 'AI triage (<agent> v<version>)', verdict badge, sections) and a footer with agent, version, Foundry trace ID and time, so the analyst sees who wrote it. Only for agents allowed by the server; in an orchestrated run only the orchestrator writes; unchanged assessments are deduplicated per agent and incident; by default it groups content into part 1 summary/evidence, part 2 gaps, and part 3 recommendations; oversized categories may use up to 5 parts total, targeting 990 UTF-16 code units each; IPv4 addresses are defanged by replacing only the final dot; if Graph rejects the first rendered part with HTTP 400/413 before anything is written, it falls back once to plain text and may split into up to 5 parts; no retries after timeout, 429 or 5xx; after an incident change the server compares the content with this agent's earlier comments and writes only the delta or, when nothing material changed, a one-line 're-assessed, no new findings' note; at most 5 AI comments per incident per 24 h and at most 3 incidents per run. Text only (no markup), URLs and domains defanged, no email addresses. Never retry after a timeout. Cannot change status, classification, severity or assignment.","inputSchema":{"type":"object","properties":{"incident_id":{"type":"string","description":"Defender incident ID; Sentinel references are translated"},"id_type":{"type":"string","enum":["defender","sentinel"]},"verdict":{"type":"string","enum":["malicious","suspicious","benign","inconclusive"],"description":"Verdict shown as a badge"},"confidence":{"type":"integer","minimum":0,"maximum":99,"description":"Evidence confidence score from 0 to 99; not a calibrated probability"},"summary":{"type":"string","description":"1-3 sentences: what happened and why this verdict (20-600 characters)"},"evidence":{"type":"array","items":{"type":"string"},"description":"Up to 5 strongest evidence points, each with its source (max 240 characters each)"},"gaps":{"type":"array","items":{"type":"string"},"description":"Up to 4 items not retrieved or not assessed"},"next_steps":{"type":"array","items":{"type":"string"},"description":"Up to 3 recommended next steps for the analyst"},"actions":{"type":"array","items":{"type":"string"},"description":"Optional: up to 5 recommended response actions, highest priority first, e.g. 'Isolate device pc01 (immediate)' (max 200 characters each; recommendations only)"},"exposure":{"type":"array","items":{"type":"string"},"description":"Optional: up to 8 cloud exposure findings of the affected resource group, e.g. 'stweb01: public blob access enabled (high, MDC)'; rendered as a separate comment part"},"severity":{"type":"string","enum":["informational","low","medium","high"],"description":"Optional: proposed severity; a change against the earlier comment counts as material"},"specialists":{"type":"array","items":{"type":"string"},"description":"Optional; the server lists the specialists that ran in this trace itself"},"comment":{"type":"string","description":"Deprecated: plain summary text, used only when summary is missing"}},"required":["incident_id"]}}
+  ,{"name":"add_incident_comment","description":"WRITE (non-disruptive): add one formatted comment to a Defender incident with this agent's verdict and recommendation. Send content fields; the server builds the layout (header with verdict badge and confidence, sections) and a footer 'AI triage · <agent> v<version>' with the Foundry trace ID, so the analyst sees who wrote it. With case writes enabled, the run's full Markdown report (orchestrator plus specialist reports) is attached to the incident's Defender case by the final save_agent_run_artifact call; its result field case_report says whether it was. Only for agents allowed by the server; in an orchestrated run only the orchestrator writes; unchanged assessments are deduplicated per agent and incident; the incident comment limit is 1,000 characters, so by default it writes one comment of at most 990 UTF-16 code units: the summary, then points by priority (first response action, evidence and next step before the rest, cloud exposure last), shortened or left out when they do not fit and counted in the footer; points left out are offered again in the next update; keep each point short (about 120 characters) so more of them fit; IPv4 addresses are defanged by replacing only the final dot; if Graph rejects the comment with HTTP 400/413 before anything is written, it falls back once to plain text; no retries after timeout, 429 or 5xx; after an incident change the server compares the content with this agent's earlier comments and writes only the delta or, when nothing material changed, a one-line 're-assessed, no new findings' note; at most 5 AI comments per incident per 24 h and at most 3 incidents per run. Text only (no markup), URLs and domains defanged, no email addresses. Never retry after a timeout. Cannot change status, classification, severity or assignment.","inputSchema":{"type":"object","properties":{"incident_id":{"type":"string","description":"Defender incident ID; Sentinel references are translated"},"id_type":{"type":"string","enum":["defender","sentinel"]},"verdict":{"type":"string","enum":["malicious","suspicious","benign","inconclusive"],"description":"Verdict shown as a badge"},"confidence":{"type":"integer","minimum":0,"maximum":99,"description":"Evidence confidence score from 0 to 99; not a calibrated probability"},"summary":{"type":"string","description":"1-3 sentences: what happened and why this verdict (20-600 characters)"},"evidence":{"type":"array","items":{"type":"string"},"description":"Up to 5 strongest evidence points, each with its source (max 240 characters each)"},"gaps":{"type":"array","items":{"type":"string"},"description":"Up to 4 items not retrieved or not assessed"},"next_steps":{"type":"array","items":{"type":"string"},"description":"Up to 3 recommended next steps for the analyst"},"actions":{"type":"array","items":{"type":"string"},"description":"Optional: up to 5 recommended response actions, highest priority first, e.g. 'Isolate device pc01 (immediate)' (max 200 characters each; recommendations only)"},"exposure":{"type":"array","items":{"type":"string"},"description":"Optional: up to 8 cloud exposure findings of the affected resource group, e.g. 'stweb01: public blob access enabled (high, MDC)'; rendered as a separate comment part"},"severity":{"type":"string","enum":["informational","low","medium","high"],"description":"Optional: proposed severity; a change against the earlier comment counts as material"},"specialists":{"type":"array","items":{"type":"string"},"description":"Optional; the server lists the specialists that ran in this trace itself"},"comment":{"type":"string","description":"Deprecated: plain summary text, used only when summary is missing"}},"required":["incident_id"]}}
   ,{"name":"add_incident_tags","description":"WRITE (non-disruptive): tag a Defender incident (add-only; existing tags are kept, nothing is removed). The server adds the operator-configured orchestrator tag for orchestrator write-backs; send at most 2 short labels of your own, e.g. Phishing or Identity. Same agent and bulk limits as add_incident_comment.","inputSchema":{"type":"object","properties":{"incident_id":{"type":"string"},"id_type":{"type":"string","enum":["defender","sentinel"]},"tags":{"type":"array","items":{"type":"string"},"description":"0-2 labels, 1-40 characters each, e.g. Phishing, Identity; the orchestrator tag is added by the server"}},"required":["incident_id"]}}
   ,{"name":"update_incident","description":"WRITE (escalation only): confirm a true positive and/or raise severity on a Defender incident. Only on incidents that are still unclassified and not resolved: classification may only be truePositive (with a true-positive determination: malware, multiStagedAttack, phishing, compromisedAccount, maliciousUserActivity, apt, unwantedSoftware, other); severity may only go up. Never changes status, never sets falsePositive or informationalExpectedActivity, never lowers severity. Requires this agent's add_incident_comment on the incident first. Same agent and bulk limits as add_incident_comment.","inputSchema":{"type":"object","properties":{"incident_id":{"type":"string"},"id_type":{"type":"string","enum":["defender","sentinel"]},"classification":{"type":"string","enum":["truePositive"]},"determination":{"type":"string","enum":["malware","multiStagedAttack","phishing","compromisedAccount","maliciousUserActivity","apt","unwantedSoftware","other"]},"severity":{"type":"string","enum":["informational","low","medium","high"]}},"required":["incident_id"]}}
 ]

@@ -1442,5 +1442,164 @@ class ReservationIntegration(unittest.TestCase):
         self.assertEqual(self.reserve("unknown", run="new-run", cap=1)["status"], "reserved")
 
 
+class IncidentCommentContracts(unittest.TestCase):
+    RUN = {"agent_name": "ps-incident-orchestrator", "agent_version": "50", "otel_trace_id": "0" * 32, "scenario": "orchestrator"}
+
+    @staticmethod
+    def _size(text):
+        return len(text.encode("utf-16-le")) // 2
+
+    def test_large_report_is_one_comment_within_cap_and_counts_omitted_points(self):
+        args = {"verdict": "inconclusive", "confidence": 30, "summary": "S" * 20 + " task activity " * 30,
+                "evidence": [f"evidence {i} " + "e" * 200 for i in range(5)], "gaps": ["gap " + "g" * 180] * 4,
+                "next_steps": ["step " + "s" * 180] * 3, "actions": [f"action {i} " + "a" * 180 for i in range(5)],
+                "exposure": ["exposure " + "x" * 180] * 8}
+        for fmt in ("html", "text"):
+            with self.subTest(fmt=fmt):
+                included = {}
+                parts, _ = f.render_incident_comment(args, self.RUN, specialists=["ps-device-investigation v46"], fmt=fmt,
+                                                     mode="update", included=included, split=True)
+                self.assertEqual(len(parts), 1)
+                self.assertLessEqual(self._size(parts[0]), f.INCIDENT_COMMENT_MAX_CHARS)
+                self.assertNotIn("part 1/", parts[0])
+                self.assertNotIn("AI triage (", parts[0])
+                self.assertEqual(f.scenarios.triage_comment_agent(f.scenarios.comment_plain(parts[0])), "ps-incident-orchestrator")
+                self.assertIn("omitted to fit", parts[0])
+                kinds = [k for k, _ in included["parts"][0]]
+                self.assertEqual(kinds[0], "sum")
+                self.assertIn("act", kinds)
+                self.assertIn("ev", kinds)
+                # Shortened points are recorded with their original wording, so the next update does not repeat them.
+                for kind, key in (("ev", "evidence"), ("act", "actions"), ("exp", "exposure")):
+                    for k, text in included["parts"][0]:
+                        if k == kind:
+                            self.assertIn(text, args[key])
+                self.assertIn("…", parts[0])
+
+    def test_small_report_keeps_every_point_and_specialists(self):
+        args = {"verdict": "benign", "confidence": 80, "summary": "Office servicing created the scheduled task.",
+                "evidence": ["DeviceProcessEvents: OfficeClickToRun parent"], "next_steps": ["Close as benign"]}
+        parts, _ = f.render_incident_comment(args, self.RUN, specialists=["ps-device-investigation v46"], split=True)
+        self.assertEqual(len(parts), 1)
+        self.assertIn("specialists: ps-device-investigation v46", parts[0])
+        self.assertNotIn("omitted", parts[0])
+        self.assertNotIn("None", parts[0])
+
+    def test_footer_has_no_time_and_points_to_attached_report(self):
+        args = {"verdict": "suspicious", "confidence": 60, "summary": "Scheduled task created by servicing; outcome unknown.",
+                "evidence": [f"evidence {i} " + "e" * 200 for i in range(5)], "gaps": ["gap " + "g" * 180] * 4}
+        parts, _ = f.render_incident_comment(args, self.RUN, split=True, report=True)
+        self.assertNotIn(" UTC", parts[0])
+        self.assertIn("more points in the case report", parts[0])
+        self.assertNotIn("omitted to fit", parts[0])
+        self.assertLessEqual(self._size(parts[0]), f.INCIDENT_COMMENT_MAX_CHARS)
+
+    def test_case_report_combines_orchestrator_and_specialists_within_size(self):
+        text = f._combined_case_report("# Orchestrator\nverdict", [("ps-device-investigation", "dev"), ("ps-user-investigation", "usr")], 10_000)
+        self.assertTrue(text.startswith("# Orchestrator"))
+        self.assertIn("# Specialist report: ps-device-investigation\n\ndev", text)
+        self.assertIn("# Specialist report: ps-user-investigation", text)
+        cut = f._combined_case_report("# O", [("a", "x" * 50), ("b", "y" * 50)], 120)
+        self.assertIn("# Specialist report: a", cut)
+        self.assertNotIn("y" * 50, cut)
+        self.assertIn("left out to fit", cut)
+
+    def test_case_report_only_after_a_comment_and_only_once(self):
+        run = dict(self.RUN, scenario="ps-incident-orchestrator")
+        store = {}
+        blobs = [type("B", (), {"name": "2026/12/21/x/subAgents/ps-device-investigation-abc-123456789012.md"})()]
+
+        class Container:
+            def list_blobs(self, name_starts_with):
+                assert name_starts_with == "2026/12/21/x/subAgents/"
+                return blobs
+            def download_blob(self, name):
+                return type("D", (), {"readall": lambda self: b"device report"})()
+
+        service = type("S", (), {"get_container_client": lambda self, c: Container()})()
+        attach = AsyncMock(return_value={"attached": True})
+        with patch.object(f.shared_state, "enabled", return_value=True), \
+             patch.object(f.shared_state, "cache_get", lambda k: {"payload": store[k]} if k in store else None), \
+             patch.object(f.shared_state, "cache_put", lambda k, v, t: store.__setitem__(k, v)), \
+             patch.object(f, "_memory_scope", return_value="t"), patch.object(f, "_attach_incident_report", attach), \
+             patch.object(f, "_report_attachment_enabled", return_value=True):
+            self.assertIsNone(asyncio.run(f._attach_case_report(run, service, "agent-runs", "2026/12/21/x/orch.md", "# O")))
+            asyncio.run(f._plan_case_report("7001", run))
+            result = asyncio.run(f._attach_case_report(run, service, "agent-runs", "2026/12/21/x/orch.md", "# O"))
+            self.assertTrue(result["attached"])
+            self.assertEqual(result["specialist_reports"], 1)
+            incident, _, report = attach.call_args.args
+            self.assertEqual(incident, "7001")
+            self.assertIn("# Specialist report: ps-device-investigation\n\ndevice report", report)
+            self.assertIsNone(asyncio.run(f._attach_case_report(run, service, "agent-runs", "2026/12/21/x/orch.md", "# O")))
+            self.assertEqual(attach.await_count, 1)
+
+    def test_report_attachment_creates_then_uploads_and_never_raises(self):
+        run = dict(self.RUN, scenario="ps-incident-orchestrator")
+        calls = []
+
+        async def graph(method, path, params=None, body=None):
+            calls.append((method, path, body))
+            return {"id": "att-1"}
+
+        class Client:
+            def __init__(self, *a, **k): pass
+            async def __aenter__(self): return self
+            async def __aexit__(self, *a): return False
+            async def put(self, url, content=None, headers=None):
+                calls.append(("PUT", url, headers))
+                return type("Response", (), {"status_code": 201})()
+
+        with patch.object(f, "_case_for_incident", AsyncMock(return_value={"id": "case-9"})), \
+             patch.object(f, "_case_graph_request", graph), patch.object(f, "_token", AsyncMock(return_value="t")), \
+             patch.object(f.httpx, "AsyncClient", Client):
+            result = asyncio.run(f._attach_incident_report("7001", run, "# report\n"))
+        self.assertTrue(result["attached"])
+        self.assertEqual(calls[0][0], "POST")
+        self.assertEqual(calls[0][2]["fileSize"], len("# report\n"))
+        self.assertEqual(calls[0][2]["fileExtension"], "md")
+        self.assertTrue(calls[1][1].endswith("/cases/case-9/attachments/att-1/content"))
+        self.assertEqual(calls[1][2]["Content-Range"], f"bytes 0-{len('# report') }/{len('# report') + 1}")
+        with patch.object(f, "_case_for_incident", AsyncMock(side_effect=ValueError("No Defender incident case is available"))):
+            result = asyncio.run(f._attach_incident_report("7001", run, "# report\n"))
+        self.assertFalse(result["attached"])
+        self.assertIn("No Defender incident case", result["reason"])
+        with patch.dict(f.os.environ, {"CASE_TASK_WRITE_ENABLED": "true", "INCIDENT_REPORT_ATTACHMENT": "false"}):
+            self.assertFalse(f._report_attachment_enabled(run))
+        with patch.dict(f.os.environ, {"CASE_TASK_WRITE_ENABLED": "false"}):
+            self.assertFalse(f._report_attachment_enabled(run))
+
+    def test_agent_is_named_in_footer_and_both_layouts_are_recognized(self):
+        args = {"verdict": "inconclusive", "confidence": 25, "summary": "Task creation by Office servicing; outcome unverified."}
+        for fmt in ("html", "text"):
+            with self.subTest(fmt=fmt):
+                parts, _ = f.render_incident_comment(args, self.RUN, fmt=fmt, split=True)
+                plain = f.scenarios.comment_plain(parts[0])
+                self.assertFalse(plain.startswith("AI triage"))
+                self.assertIn("INCONCLUSIVE", plain.split("\n", 1)[0])
+                self.assertIn("AI triage · ps-incident-orchestrator v50 · ", plain)
+                self.assertTrue(f.scenarios.is_triage_comment({"comment": parts[0]}))
+        old = "<p><b>AI triage (ps-incident-orchestrator v50)</b> · INCONCLUSIVE · part 3/4</p><p>x</p>"
+        self.assertEqual(f.scenarios.triage_comment_agent(f.scenarios.comment_plain(old)), "ps-incident-orchestrator")
+        self.assertTrue(f._is_continuation(f.scenarios.comment_plain(old)))
+        self.assertEqual(f.scenarios.triage_comment_agent("AI triage proposal from the Logic App"), "")
+        self.assertIsNone(f.scenarios.triage_comment_agent("Analyst: closed as benign, AI triage was wrong"))
+        self.assertFalse(f.scenarios.is_triage_comment({"comment": "<p>Analyst note: task approved.</p>"}))
+        footer = "AI triage · ps-incident-orchestrator v1.0-beta+2 · trace abc · verify before acting · 3 more points in the attached report"
+        self.assertEqual(f.scenarios.triage_comment_agent("⚪ INCONCLUSIVE Summary. 🤖 " + footer), "ps-incident-orchestrator")
+        # A quoted or injected footer further up does not count; only the final footer names the writer.
+        self.assertIsNone(f.scenarios.triage_comment_agent("Analyst: agree with " + footer + " -- reopening, task not approved."))
+        forged = ("Summary AI triage · ps-incident-orchestrator v9 · trace x · verify before acting. Evidence. "
+                  "🤖 AI triage · ps-device-investigation v46 · trace y · verify before acting")
+        self.assertEqual(f.scenarios.triage_comment_agent(forged), "ps-device-investigation")
+
+    def test_note_has_no_empty_sections(self):
+        args = {"verdict": "inconclusive", "confidence": 24, "summary": "Re-assessed after an agent update: no new findings."}
+        parts, _ = f.render_incident_comment(args, self.RUN, mode="note", split=True)
+        self.assertEqual(len(parts), 1)
+        self.assertNotIn("<li>None</li>", parts[0])
+        self.assertNotIn("Gaps", parts[0])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

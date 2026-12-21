@@ -89,7 +89,7 @@ $targets = @(
       'ThreatSubmission.Read.All',         # emailThreats
       'SecurityAlert.Create.All',          # POST beta /security/alerts_v2/createAlert (create_hunt_alert; least privileged)
       'SecurityIncident.ReadWrite.All',    # add_incident_comment / add_incident_tags. No comment-only role exists: the MCP code allows only comments and add-only tags
-      'CaseManagement.ReadWrite.All') }    # Graph beta case lookup and task creation; tenant-wide app role
+      'CaseManagement.ReadWrite.All') }    # Graph beta case lookup, task creation and report attachments; tenant-wide app role
 )
 $legacyApiAppIds = @('8ee8fdad-f234-4243-8f3b-15c294843740', 'fc780465-2017-40d4-a0c5-307022471b92')
 $mi = Invoke-Graph GET "$graph/servicePrincipals/$FunctionPrincipalId`?`$select=id,displayName"

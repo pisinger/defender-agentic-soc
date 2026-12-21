@@ -60,7 +60,7 @@
 <polyline points="780.0,300.0 780.0,235.0 810.0,235.0 810.0,197.0" fill="none" stroke="#b03a3a" stroke-width="2" marker-end="url(#red)" />
 <text x="772.0" y="232.0" font-size="11.5" fill="#b03a3a" font-weight="650" text-anchor="end" font-family="DejaVu Sans,Arial,sans-serif">incident write-back</text>
 <text x="772.0" y="248.0" font-size="11.5" fill="#b03a3a" font-weight="400" text-anchor="end" font-family="DejaVu Sans,Arial,sans-serif">comment, add-only tags, escalation,</text>
-<text x="772.0" y="264.0" font-size="11.5" fill="#b03a3a" font-weight="400" text-anchor="end" font-family="DejaVu Sans,Arial,sans-serif">case tasks (feature switch)</text>
+<text x="772.0" y="264.0" font-size="11.5" fill="#b03a3a" font-weight="400" text-anchor="end" font-family="DejaVu Sans,Arial,sans-serif">case tasks + report (feature switch)</text>
 <text x="43.0" y="848.0" font-size="11.5" fill="#53697b" font-weight="400" text-anchor="start" font-style="italic" font-family="DejaVu Sans,Arial,sans-serif">specialists list handoff suggestions; the orchestrator decides on up to 2 follow-on calls</text>
 <polyline points="1965.0,575.0 1985.0,575.0 1985.0,120.0 900.0,120.0 900.0,133.0" fill="none" stroke="#b03a3a" stroke-width="2" marker-end="url(#red)" />
 <text x="1500.0" y="114.0" font-size="11.5" fill="#b03a3a" font-weight="400" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif">create_hunt_alert (ps-hunter-general)</text>

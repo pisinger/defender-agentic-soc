@@ -51,7 +51,6 @@ from azure.storage.queue import QueueClient
 bp = func.Blueprint()   # registered by function_app.py when APP_ROLE=jobs
 GRAPH = "https://graph.microsoft.com/v1.0"
 SEVERITY = {"informational": 0, "low": 1, "medium": 2, "high": 3}
-AI_COMMENT_PREFIX = "AI triage"          # comments written by the agents or the Logic App: never part of the hash
 POLL_SECONDS, RUN_TIMEOUT_SECONDS = 20, 35 * 60
 INCOMPLETE_RETRY_DELAYS_MINUTES = (15, 30)
 INCOMPLETE_RETRY_LIMIT = len(INCOMPLETE_RETRY_DELAYS_MINUTES)
@@ -197,19 +196,27 @@ def _get(table, pk, rk):
 
 
 def _plain(text):
-    """Comment without HTML markup: the MCP writes formatted comments that start with <p><b>AI triage ..."""
+    """Comment without HTML markup: the MCP writes formatted comments; AI comments are recognized by _comment_agent."""
     return html.unescape(re.sub(r"<[^>]{0,200}>", " ", str(text or ""))).strip()
+
+
+def _comment_agent(text):
+    """Writing agent of an AI comment (lower case; '' when it names none), None for other comments. Reads the earlier
+    header layout 'AI triage (<agent> v..)' and the current footer 'AI triage · <agent> v..'."""
+    import scenarios
+    return scenarios.triage_comment_agent(text)
 
 
 def _orchestrator_commented(incident, since=None, hours=24):
     """A comment from this run, or the AI-comment limit (INCIDENT_MAX_AI_COMMENTS, default 5) reached in the last day."""
-    agent = _setting("ORCHESTRATOR_AGENT", "ps-incident-orchestrator")
+    agent = _setting("ORCHESTRATOR_AGENT", "ps-incident-orchestrator").lower()
     window_start, ai = datetime.now(timezone.utc) - timedelta(hours=hours), 0
     for c in incident.get("comments") or []:
         created = last_change({"createdDateTime": c.get("createdDateTime")})
         text = _plain(c.get("comment"))
-        if created and created >= window_start and text.startswith(AI_COMMENT_PREFIX):
-            if since and created >= since and text.startswith(f"{AI_COMMENT_PREFIX} ({agent} "):
+        writer = _comment_agent(text)
+        if created and created >= window_start and writer is not None:
+            if since and created >= since and writer == agent:
                 return True
             if not re.search(r"·\s*part\s+([2-9])/\d", text[:300]):    # parts 2..n of a split comment: same comment
                 ai += 1
@@ -234,7 +241,7 @@ def incident_hash(incident):
     not need a new run. AI comments are excluded; everything else a person or Defender changes is included."""
     alerts = sorted((str(a.get("id")), str(a.get("status")), str(a.get("severity"))) for a in incident.get("alerts") or [])
     comments = sorted((str(c.get("createdDateTime")), hashlib.sha256(str(c.get("comment", "")).encode()).hexdigest()[:16])
-                      for c in incident.get("comments") or [] if not _plain(c.get("comment")).startswith(AI_COMMENT_PREFIX))
+                      for c in incident.get("comments") or [] if _comment_agent(_plain(c.get("comment"))) is None)
     state = {
         "alerts": alerts, "comments": comments,
         "severity": incident.get("severity"), "status": incident.get("status"),

@@ -114,5 +114,31 @@ class InvocationContract(unittest.TestCase):
             self.assertEqual(self.ns["_agent_runtime"](), "agentframework")
 
 
+
+class AiCommentContract(unittest.TestCase):
+    """AI comments must stay out of the incident hash in both layouts, or every AI comment would trigger a new run."""
+    def setUp(self):
+        import hashlib, html, json, re, sys
+        sys.path.insert(0, str(SOURCE.parents[2] / "mcp" / "defender"))
+        tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+        names = {"_plain", "_comment_agent", "incident_hash"}
+        isolated = ast.Module(body=[node for node in tree.body if getattr(node, "name", None) in names], type_ignores=[])
+        self.ns = {"hashlib": hashlib, "html": html, "json": json, "re": re}
+        exec(compile(isolated, str(SOURCE), "exec"), self.ns)
+
+    def test_ai_comments_in_both_layouts_do_not_change_the_hash(self):
+        base = {"alerts": [{"id": "a1", "status": "new", "severity": "medium"}], "comments": []}
+        before = self.ns["incident_hash"](base)
+        old = "<p><b>AI triage (ps-incident-orchestrator v50)</b> · INCONCLUSIVE</p>"
+        new = ("<p><b>⚪ INCONCLUSIVE</b> · confidence low (25/100)</p><p>Summary.</p><hr><p><i>🤖 AI triage · "
+               "ps-incident-orchestrator v51 · trace abc · 2026-12-21 10:00 UTC · verify before acting</i></p>")
+        for text in (old, new):
+            with self.subTest(text=text[:30]):
+                state = {**base, "comments": [{"createdDateTime": "2026-12-21T10:00:00Z", "comment": text}]}
+                self.assertEqual(self.ns["incident_hash"](state), before)
+                self.assertEqual(self.ns["_comment_agent"](self.ns["_plain"](text)), "ps-incident-orchestrator")
+        human = {**base, "comments": [{"createdDateTime": "2026-12-21T10:00:00Z", "comment": "Analyst: approved maintenance."}]}
+        self.assertNotEqual(self.ns["incident_hash"](human), before)
+
 if __name__ == "__main__":
     unittest.main()

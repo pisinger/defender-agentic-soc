@@ -65,7 +65,7 @@ The general hunter (`ps-hunter-general`) runs nightly at 02:00 UTC. It uses the 
 |---|---|
 | `DISPATCHER_MODE=off\|dryrun\|on` | Stops dispatch, evaluates without queueing, or queues eligible incidents |
 | `INCIDENT_WRITE_ENABLED` | Gates incident comments, add-only tags and escalation |
-| `CASE_TASK_WRITE_ENABLED` | Gates analyst task creation; defaults to `false` |
+| `CASE_TASK_WRITE_ENABLED` | Gates analyst task creation and the full-report attachment on the incident case (turn off only the attachment with `INCIDENT_REPORT_ATTACHMENT=false`); defaults to `false` |
 | `HUNT_ALERTS_ENABLED` | Gates hunt-alert creation |
 | `HUNT_FOLLOWUPS_ENABLED` | Gates delayed hunt follow-ups |
 | `AGENT_FULL_BLOCK` | Blocks MCP calls and automatic Jobs starts/resumes, and pauses campaign routines; does not cancel running Foundry responses |

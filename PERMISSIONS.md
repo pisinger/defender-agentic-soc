@@ -38,7 +38,7 @@ Deployment assigns storage roles (Storage Blob Data Owner, Storage Queue Data Co
 | MCP Function | `SecurityIncident.ReadWrite.All` | Guarded comments, tags, escalation |
 | MCP Function | `SecurityAlert.Create.All` | Guarded hunt alerts |
 | MCP Function | Microsoft Sentinel Reader on workspace, only when `SENTINEL_HUNT_FALLBACK_ENABLED=true` | Eligible Logs Query fallback after Graph throttling |
-| MCP Function | `CaseManagement.ReadWrite.All` | Beta case lookup and recommendation-task creation; assigned by default |
+| MCP Function | `CaseManagement.ReadWrite.All` | Beta case lookup, recommendation-task creation and full-report attachments; assigned by default |
 | Jobs Function | `SecurityIncident.Read.All`, `ThreatHunting.Read.All` | Dispatch reads and scheduled telemetry refreshes |
 | Jobs Function | `SecurityAlert.Create.All` only when `INGESTION_ALERTS_ENABLED=true` | Ingestion-silence alerts |
 | Jobs Function | Foundry User on project | Scheduled and queued agent invocation |
