@@ -3,6 +3,6 @@ azure-identity==1.27.1
 azure-data-tables==12.7.0
 azure-storage-queue==12.18.2
 azure-storage-blob==12.31.1
-PyYAML==6.0.4
+PyYAML==6.0.5
 httpx==0.29.0
 psycopg[binary,pool]==3.3.10
