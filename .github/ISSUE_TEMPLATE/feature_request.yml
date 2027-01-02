@@ -1,0 +1,37 @@
+name: Feature request
+description: Suggest an improvement or new capability
+body:
+  - type: markdown
+    attributes:
+      value: |-
+        Do not include credentials, personal information, customer or incident data, or sensitive tenant IDs/endpoints.
+  - type: textarea
+    id: need
+    attributes:
+      label: User need
+      description: What are you trying to accomplish, and what is difficult today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Desired outcome
+      description: Describe the behavior or capability you want.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: What would make this request complete?
+      placeholder: |-
+        - ...
+        - ...
+    validations:
+      required: false
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+    validations:
+      required: false
